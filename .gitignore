@@ -1,0 +1,7 @@
+re/*/out/
+re/*/ghidra/
+re/*/ref/
+.DS_Store
+.venv/
+build/
+__pycache__/
