@@ -1,6 +1,13 @@
-re/*/out/
-re/*/ghidra/
+re/*/out*/
+re/*/bin/
+re/*/web/
+re/*/ui_png/
+re/*/*.txt
+re/*/*.png
+re/*/*.log
+re/*/sfr.csv
 re/*/ref/
+re/*/ghidra/
 .DS_Store
 .venv/
 build/

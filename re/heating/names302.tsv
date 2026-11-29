@@ -1,0 +1,231 @@
+# addr	name	[ret	args]  -- V3.02 (MHP50APPV302), analyst-heating
+080102e4	__aeabi_fadd	f32	f32,f32
+08010388	__aeabi_fsub	f32	f32,f32
+0801038e	__aeabi_frsub	f32	f32,f32
+08010394	__aeabi_fmul	f32	f32,f32
+080103f8	__aeabi_fdiv	f32	f32,f32
+08010474	__ARM_scalbnf	f32	f32,int
+0801048c	__aeabi_dadd	u64	u64,u64
+080105ce	__aeabi_dsub	u64	u64,u64
+080105d4	__aeabi_drsub	u64	u64,u64
+080105da	__aeabi_dmul	u64	u64,u64
+080106be	__aeabi_ddiv	u64	u64,u64
+0801079c	__aeabi_i2f	f32	int
+080107ae	__aeabi_ui2f	f32	uint
+080107b8	__aeabi_i2d	u64	int
+080107da	__aeabi_ui2d	u64	uint
+080107f4	__aeabi_f2iz	int	f32
+08010826	__aeabi_f2uiz	uint	f32
+0801084e	__aeabi_d2iz	int	u64
+0801088c	__aeabi_d2uiz	uint	u64
+080108be	__aeabi_f2d	u64	f32
+08010944	__aeabi_d2f	f32	u64
+0801097c	__aeabi_cfcmple
+0803bd14	sqrt	u64	u64
+08010c5c	__scatterload
+08010d9a	__decompress1
+08010218	memcpy_	ptr	ptr,ptr,uint
+0801024a	memclr_	void	ptr,uint
+08010282	strcmp_	int	ptr,ptr
+08039088	main
+08016054	board_init
+0801ac68	GPIO_Init
+0801ad12	GPIO_ResetBits
+0801ad16	GPIO_SetBits
+0801ad1a	GPIO_WriteBit
+0801bea8	gpio_cfg	int	ptr,ushort,uchar
+0801bef4	gpio_low	int	ptr,ushort
+0801bf00	gpio_high	int	ptr,ushort
+08025db0	TIM_TimeBaseInit
+08025d10	TIM_OC4Init
+08025d88	TIM_OC4PreloadConfig
+08025b88	TIM_CtrlPWMOutputs
+08025b60	TIM_ARRPreloadConfig
+08025b74	TIM_Cmd
+08025da4	TIM_SetCompare4
+08025bc8	TIM_GetCounter
+08025daa	TIM_SetCounter
+08025d9c	TIM_SetCompare1
+080128f4	ADC_RegularChannelConfig
+08012972	ADC_SoftwareStartConvCmd
+08012888	ADC_GetFlagStatus
+08012824	ADC_ClearFlag
+08012882	ADC_GetConversionValue
+080128a4	ADC_Init
+0801282a	ADC_Cmd
+08012968	ADC_ResetCalibration
+08012896	ADC_GetResetCalibrationStatus
+08012986	ADC_StartCalibration
+08012874	ADC_GetCalibrationStatus
+0801b000	ADC_GetCalibrationOffset
+08012990	ADC_TempSensorVrefintCmd
+0801b548	adc_init_pa3_pc5_pb0
+0801b5f4	adc_read	uint	uint
+0801b14c	ble_read_mcu_temp_adc	uint
+0801af6c	millis	uint
+08025fd8	tmos_ProcessEventRegister	uint	ptr
+0803c6d4	tmos_start_task	uint	uint,uint,uint
+0803c0b0	tmos_set_event	uint	uint,uint
+08017384	app_task_init
+080255d0	app_task_event	uint	uint,uint
+080257f0	SysTick_Handler
+0801c3d8	heater_ontime_tick_1ms
+08015df4	pwr_get_source	uchar
+08015e00	pwr_read_vin_mV	uint
+08016df8	pwr_select_input
+08016e8c	pwr_try_pd
+08016b90	pd_init_ctx	int	ptr
+0801bd24	fusb302_init
+080173bc	app_restart
+08016e74	pwr_vin_below_4500
+08016874	pwr_vin_below_8000
+08016888	pwr_vin_peak_track
+080168f8	pwr_update_duty_limit
+080164bc	heater_calc_duty_limit	int	int,uint
+0801dab8	plate_current_from_power	ushort	uint
+0801c39c	heater_set_pwm_percent	int	uint
+08016448	heater_pwm_enable	int	int
+080168d8	heater_driver_enable_pb13	int	int
+080168bc	heater_test_pulse	int	int
+0801da88	heater_pb1_af	void	int
+08024bc0	heater_tim3_ccr4	int	uint
+0801dd68	heater_tim3_init	int	ushort,ushort
+0801c238	heater_hw_init
+0801731c	heater_off
+08016ff0	heater_set_enable	int	ushort
+08015ccc	heater_get_enable	ushort
+08016fe4	heater_set_phase	void	uchar
+08015cc0	heater_get_phase	uchar
+08016ffc	heater_set_ontime_ms	void	int
+08016868	heater_cut_ontime
+08017008	rmeas_set_state	void	uchar
+08015cf0	plate_rmeas_after_pulse	ushort
+08016f30	module_set_resistance	void	int
+0801c008	module_get_resistance	ushort
+08016474	heater_duty_stats	uchar	int,int
+08016174	module_detect_step	uint
+0801641c	pc5_open_check	uint
+0801461c	module_presence	char
+08016c58	plate_eeprom_read
+0801d044	adapter_classify_id	int	int,int
+080172e8	module_measure_resistance	int
+0801c730	plate_vtable_init	ptr
+0801cf60	adapter_vtable_init	ptr
+08022774	plate_pid_gains	int	int
+08022700	adapter_pid_gains
+0801c620	plate_control_tick
+08025320	plate_rmeas
+0801db7c	plate_fault_flags	uint
+0801dd22	plate_ntc_temp	int
+0801dcfc	plate_ntc_temp2	int
+0801dd48	pc5_adc_avg5	uint
+08013ddc	ntc_table_lookup	f32	ptr,uint,uint
+0801c1ec	plate_temp_read	int
+0801b9ac	plate_tc_to_temp	int	int,int
+0801bffc	plate_temp_get	int
+08017020	plate_temp_set	int	short
+0801c2ac	plate_rate_pid	int	int
+08014244	plate_rate_target	int	int,uint
+08026208	plate_rate_measured	int	int,uint
+0801ba74	plate_boost_limit	int	int
+0801dc80	plate_vin_sampling
+08017930	reflow_load_params	int	ptr
+0801c020	reflow_params_ptr	ptr
+0801c028	reflow_step
+0801ce68	reflow_set_state	int	uchar
+0801ce5c	reflow_set_active	int	uchar
+0801bff0	reflow_is_active	uchar
+0801ce78	reflow_set_hotcheck	void	uchar
+0801ce84	plate_boost_on
+0801ce38	plate_vin_sample_req	void	uchar
+08017444	reflow_mark_phase	int	int
+080154b8	heat_start	void	int
+08015b9c	heat_stop	int	int
+08027090	ui_heat_screen	int	ptr,int,int
+0801dc18	preset_get	int	int,char,int
+0801466c	heat_set_target	void	int
+08016850	module_set_target	void	int
+080168a0	module_read_temp	void
+08016148	module_fault_flags	uint
+08015dac	module_get_target	uint
+0801615c	module_control_tick
+08015b74	module_vt14
+0801cf20	temp_unit_conv	int	int,int
+0801cf00	plate_set_calib	int	int
+0801d024	adapter_set_calib	int	int
+08017422	apply_calib
+080173d8	sa80_set_power_cap	void	int
+08015e88	cfg_get	void	ptr,uint
+08015cb8	cfg_default_table	ptr
+08015ddc	plate_get_subtype	uchar
+08015cd8	module_get_class	uchar
+08015e3c	adapter_get_type	uchar
+08025884	app_status_200ms	uint	int
+08017574	ui_show_faults	void	int,uint
+0801dcc4	fault_stops_heat	int	uint
+08022d04	ui_fault_popup
+08028d24	ui_draw_fault	int	char
+0801bcc0	fan_by_temp	int	int
+0801bc74	fan_off
+0801bbe0	fan_set_percent	int	uint
+0801bc88	fan_rpm_measure	uint	uint
+0801bc10	fan_stall_check	int
+08015f00	tilt_check	int
+08025b0c	standby_check
+08017038	standby_rearm	int	int
+0801b64c	pc1_low
+08022a30	ble_app_init
+08029a3c	ble_lib_init
+08024bd4	plate_set_target_raw	void	short
+08024be0	adapter_set_target_raw	void	short
+0801c014	plate_get_target	short
+0801af60	adapter_get_target	short
+08026350	adapter_control_tick
+08026638	adapter_read_temp	int
+08025400	adapter_rmeas	int	ptr
+08026344	adapter_vt14
+08026644	adapter_fault_flags	uint
+0801c404	backlight_tim1_ccr1	int	uint
+080157c4	fan_tim5_pwm_init	int	ushort,uint
+08015760	fan_tach_tim2_init
+0801bc38	fan_init
+080150ec	pd_parse_source_caps	int	ptr
+080221bc	pd_request	int	int,uint,uint
+08022338	pd_find_pdo
+080224f0	pd_request_highest	int	uint
+080223d8	pd_policy_step
+080223b0	pd_policy_poll
+08015e30	pd_get_request_mV	ushort
+080148f4	ble_cmd_heat	int	ptr
+08025764	led_by_plate_temp
+0801c5c0	mcu_temp_read	int
+080261e8	mcu_temp_from_mV	int	int
+08016c28	pc1_pc2_init
+08024262	ow_reset_presence	int
+0801bf60	ow_read_mem
+0801bf9c	ow_read_rom
+08029c48	ow_select	int	uint
+0801ad50	plate_eeprom_key	int
+08013fa4	crc32_words	uint	ptr,uint
+08013fc0	crc_reset
+08015c48	ow_presence_dev	void	int
+08015c7c	ow_read_mem_dev
+08014b04	pb12_drive	void	int,int
+08015a12	module_lines_mode	void	uint
+08029958	pa3_drive	void	int,int
+08015fdc	tilt_set_threshold	void	uint
+0801cf94	adapter_sleep_check	int	int
+0801baac	adapter_tc_to_temp	int	short
+080227d0	adapter_pid	uint	int
+08026e6c	ui_reflow_screen	int	ptr,int,int
+080176a0	ui_task_75ms
+08017470	soft_timers_tick
+08025b50	millis_tick
+08014f3c	delay_ms	void	uint
+08014f78	delay_us	void	int
+0801dadc	ui_heat_state_hyst
+080170e0	calib_load_for_class	void	int
+0801e378	iwdg_init	void	uchar,uint
+0801e3a0	iwdg_kick
+08016d9c	pc2_pulse_tick
+08016dc8	pc2_pulse_start

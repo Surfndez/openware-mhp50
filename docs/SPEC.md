@@ -61,7 +61,7 @@ https://forum.minidso.com/forum.php?mod=viewthread&tid=5652. Скачаны ка
 ## 4. Структура проекта
 
 - `docs/SPEC.md` — этот файл
-- `docs/mhp50.md` — разбор родной прошивки (будет)
-- `re/` — скрипты разбора; их выходы (`out/`), проекты Ghidra (`ghidra/`) и справочники (`ref/`)
-  в git не входят
+- `docs/mhp50.md` — разбор родной прошивки
+- `re/platform/`, `re/heating/` — скрипты разбора; их выходы, образы, проекты Ghidra и справочники в git не
+  входят
 - `vendor/miniware/` — прошивки Miniware в том виде, в каком скачаны

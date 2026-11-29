@@ -1,0 +1,197 @@
+# MHP50 APP V3.02 (base 0x08010000) — platform names; addr<TAB>name<TAB>evidence
+08010118	__main	start record 0x08010119; ldr sp + bl __scatterload
+08010150	Reset_Handler	vector 1; SystemInit then __main
+08010142	__set_MSP	msr MSP,r0
+08010c5c	__scatterload	table 0x0804aba8..0x0804abc8
+08010d9a	__decompress1	LZ, same as TS1C
+0802a360	__scatterload_zeroinit	ZI 0x20001484+0xcda4
+08025834	SystemInit	RCC reset; VTOR=0x08000000
+08024bec	SetSysClockTo96_HSE	CFGR0|=0x290000 (PLL x12)
+08039088	main	board_init, ble_init, hal_init, tmos loop
+08010df0	main_loop	bl TMOS_SystemProcess; b .
+08011032	TMOS_SystemProcess	BLE lib scheduler
+08016054	board_init	VTOR=0x08010000, SysTick 1ms, IWDG 5s, peripherals
+08024ce0	set_vtor_for	NVIC_SetVectorTable(base, addr-base)
+0802208c	NVIC_SetVectorTable	SCB_VTOR = off & 0x1fffff80 | base
+08022078	NVIC_PriorityGroupConfig	AIRCR = 0x05FA0000|grp
+08022014	NVIC_Init	AIRCR read, IPR/ISER
+08022e74	RCC_AHBPeriphClockCmd	RCC_AHBPCENR
+08022ebc	RCC_APB2PeriphClockCmd	RCC_APB2PCENR
+08022e8c	RCC_APB1PeriphClockCmd	RCC_APB1PCENR
+0801e378	iwdg_init	0x5555, PSCR, RLDR, 0xAAAA, 0xCCCC
+0801e3c8	IWDG_WriteCtlr	IWDG_CTLR = x
+080173bc	app_restart	VTOR=0x08010000, MSP=[0x08010000], jump [0x08010004]
+0802adc8	jump_sp_entry	__set_MSP(r0); blx r1
+0801adf8	bl_service_call	blx 0x08002001(op,buf,len,&0x20000a1c,tick)
+0801ae70	bl_get_panel_rev	op0, 5 bytes -> number <1000
+08015f00	tilt_check	op3, 6 bytes -> 3x int16, thresholds
+08021bd4	params_init	op1 version string -> param table 0x2000a9a6
+08026bcc	uid_key_check	12 B @0x0800fff0 ^ 0x0800fff0 vs UID 0x1ffff7e8
+0801547c	demo_mode_or_tick	op0: "Demo Mode" + halt; op1: *out = tick
+0801af6c	get_tick_ms	return 0x200008b8
+080257f0	SysTick_Handler	1 ms; buttons 15 ms; PD4 toggle 10 ms
+08014f3c	delay_ms	busy-wait on tick
+08029a3c	ble_init	bleConfig_t, SNV 0x08077c00, BLE_LibInit
+08013810	BLE_LibInit	called with bleConfig_t
+080158a4	mac_from_uid	reads 0x1ffff7e8/0x1ffff7ec
+0801b244	ble_hal_init	RTC/TMOS timer
+0801b2d8	rtc_init_lsi	backup reset, RTCSEL=LSI
+08014284	lsi_calibrate	OSC_LSI32K_CAL_*; bleConfig rcCB
+08021bac	ble_flash_write_cb	erase+program 256 B page
+08022a30	ble_peripheral_init	GAPRole params 0x305..0x312, bond 0x400/0x407
+08024da0	simpleProfile_AddService	attr table 0x20000a3c, 11 attrs
+080399ac	simpleProfile_ReadAttrCB	FFE1 read 176 B, FFE3 read
+08039a1c	simpleProfile_WriteAttrCB	FFE1 write <=176, FFE2 write <=12, CCCD
+080135e8	ble_proto_handler	op0 read params, op1 set params, op2 command, op3 notify
+08015530	ble_proto_set_params	{u16 value,u16 id} list with range checks
+080148f4	ble_proto_command	cmd 1..4
+08022a06	ble_proto_crc_check	CRC unit over frame
+0803062c	ble_make_name	"MHP50_%04X" from UID
+0801a178	GATTServApp_RegisterService	(attrs, n, keysize)
+08019de0	GATTServApp_InitCharCfg	CCCD init
+0801a15c	GATTServApp_ReadCharCfg	CCCD read
+08018f4c	GAPRole_SetParameter	ids 0x305.. per wchble.h
+0801859c	GAPBondMgr_SetParameter	ids 0x400..
+08017e34	GAPBondMgr_GetParameter	0x415 bond count
+0801abb0	GGS_SetParameter	device name
+08010fe6	tmos_memcmp	lib version check
+08010fa4	tmos_memset	-
+08010f74	tmos_memcpy	-
+08017c9c	kv_init	scan 0x08072000.., magic 0x5a3b647d
+08017cf0	kv_write	append record, 256 B pages, wrap at 0x08073000
+0801e54c	kv_record_valid	0xa5a55aa5 .. 0x5aa55aaa + checksum
+08017c18	kv_program_record	-
+08015974	flash_unlock	KEYR + MODEKEYR
+0801585c	flash_erase_page256	CTLR FTER|STRT
+080158d8	flash_program_page256	CTLR FTPG, 64 words, PGSTRT
+080158c8	flash_lock	CTLR |= LOCK
+08015928	flash_program_word	PG, 2 halfwords
+08015990	flash_wait	-
+08015888	flash_get_status	-
+08029b4c	flash_write_bytes	read-modify-write of 256 B pages
+08026110	calib_init	0x08053000 block
+080260ec	calib_valid	0x5a5a5555 .. 0xa5a5aaaa
+08026174	calib_load	5 x int16 -> TempCalib records
+08026198	calib_save	32 B block
+080261e8	mcu_temp_from_adc	vendor cal 0x1ffff720
+0801de00	ui_check	magic 0xa5a55a5a, len<=0x1e000, end 0x5a5aa5a5, CRC
+0801debc	ui_get_version	word @+4
+0801de48	ui_bind_images	58 records -> widget table
+08016934	ui_load	ui_check && ver==201 else 0xf0
+080394b8	widget_by_id	RAM 0x2000047c, 58 x 16 B
+080174ec	display_init	MADCTL, 160x80 window, clear, backlight
+0801c468	lcd_set_madctl	0x36 + {00,C0,70,A8,E8}
+0801c4ec	lcd_set_window	0x2a/0x2b/0x2c, offsets by bl op0
+0801c4b0	lcd_fill	-
+0801c590	lcd_flush	window + DMA 0x6400 B
+0801e90c	lcd_write_cmd	DC=0
+0801e8dc	lcd_write_byte	CS + SPI1
+0801e8f8	lcd_write_u16	-
+0801e8c0	lcd_dc	PD5
+0801e8b0	lcd_cs_set	-
+0801cd9c	lcd_cs	PA4
+0801c404	backlight_set_pct	TIM1 CH1CVR, period 50 @1 MHz
+0801c450	backlight_on	-
+0801ce90	backlight_store	-
+0801ca84	spi1_init	PA5/PA6/PA7, CS PA4/PB14, mode 3, /4
+0801cb20	spi1_xfer	8/16 bit
+0801cbd4	spi1_dma_tx	DMA1 ch3
+0801cd64	w25q_cs	PB14
+0801d206	w25q_check_id	0x90 -> 0xEF16
+0801d1a4	w25q_read	0x03
+0801d148	w25q_erase_4k	0x20
+0801d260	w25q_write	-
+080299d8	w25q_page_program	0x02
+0802998c	w25q_wait_busy	0x05
+080299b4	w25q_write_enable	0x06 / 0x04
+08017c08	w25q_addr_ok	addr <= 0x800000
+0802bb28	disk_initialize	w25q_check_id
+0802baee	disk_read	ext 0x400000 + LBA*0x1000
+0802bb38	disk_write	ext 0x400000 + LBA*0x1000
+0802bac4	disk_ioctl	512 sectors x 4096
+0802c244	f_mount	FatFs
+0802c28c	f_open	FatFs
+0802c428	f_read	FatFs
+0802c6c8	f_write	FatFs
+0802bbf8	f_close	FatFs
+0802bcac	f_mkfs	FatFs
+0802bc16	f_getlabel	FatFs
+0802c55c	f_setlabel	"0:MHP50_APP"
+08017a64	config_load	0:CONFIG.TXT
+080146f4	config_format	header + "%s = %3d " + comment
+0801e460	config_parse	2 passes, TempUnit first, range check
+0801afdc	config_key_id	-
+080393d8	config_comment	-
+08029820	logo_load	0:logoin.bmp, <=0x6400 B
+08013da6	bmp_parse	-
+08017a14	usb_msc_start	USB + MSC when VBUS<6 V
+08024cf4	usb_clock_init	USB prescaler by SystemCoreClock
+08029738	usb_port_connect	PA11/PA12, EXTEN_CTR USBD_PU_EN
+080294d8	usb_reconnect	-
+08029734	USB_LP_CAN1_RX0_IRQHandler	USBD
+080295b8	usbd_istr	-
+08026858	msc_scsi_cbw	SCSI dispatcher
+080267f4	msc_data_out	-
+08026b48	msc_data_in	-
+08029930	usb_pma_write	0x40006000
+08016df8	power_input_select	PC6/PC7 vs ADC13/ADC2
+08015df4	power_source_get	1 DC, 2 USB-C
+08015e00	vin_mv	adc*0x80e80>>16
+0801b5f4	adc_read_ch	-
+0801b548	adc_init	PA3, PC5, PB0 analog
+0801bd24	fusb302_init	SW I2C PB6/PB7, INT PB4/EXTI4, id 0x8x
+08017bd6	fusb_write_reg	-
+08017bf8	fusb_read_reg	-
+080153c8	EXTI4_IRQHandler	FUSB INT_N
+0801ded0	i2c_a_read_byte	PB6 SCL / PB7 SDA
+0801df64	i2c_b_read_byte	PB10 SCL / PB11 SDA
+0801c830	i2c_b_init	PB10/PB11 open-drain
+0801bea8	gpio_cfg	(port,pin,mode), 50 MHz
+0801ac68	GPIO_Init	-
+0801ad12	GPIO_SetBits	-
+0801ad16	GPIO_ResetBits	-
+0801bee4	gpio_read	-
+0801bef4	gpio_set	-
+0801bf00	gpio_reset	-
+0801bf0c	gpio_write	-
+0801b664	button_init	table 0x200008c4
+0801b6a4	buttons_init	-
+0801b6bc	button_poll	long 700 ms
+0801b7e4	buttons_poll_all	from SysTick every 15 ms
+08015c58	onewire_init	PC0, PB12 open-drain
+0801bf38	onewire_pin_init	-
+08015c7c	onewire_read	bus idx
+08016c58	plate_id_read	bus 1, CRC, AL50_1/BS50_1/..
+08013fa4	crc_words	CRC unit
+08013fc0	crc_reset	CRC_CTLR=1
+080229f0	crc_buf	-
+0801b86c	buzzer_init	TIM4 CH3 PB8 2 kHz
+0801c910	rgbled_init	SPI2 MOSI PB15 + DMA
+0801ca20	rgbled_send	DMA1 ch5
+0801d0f4	uart4_init	PC10 TX
+08015b8c	debug_uart_init	1 000 000 baud
+08016c28	pc1_pc2_init	PC1 out 0, PC2 OD 1 (supercap? hyp.)
+08015760	fan_tach_init	PA0 TIM2
+080157c4	fan_pwm_init	PA1 TIM5
+0801dd68	heater_pwm_init	PB1 TIM3 (heating)
+0801da88	heater_pin_mode	PB1 AF or GPIO (heating)
+0801c238	heater_enable_init	PB13, PD4 (heating)
+08014b04	plate_pin_init	PB12 out (heating)
+08029958	pa3_drive	PA3 out/in (heating, hyp.)
+08025884	control_tick	heating (other analyst)
+080277bc	screen_info	Info pages
+08029cb8	sprintf	-
+08029c84	snprintf	-
+08010218	memcpy	-
+0801024a	memzero	-
+08010274	strlen	-
+08010282	strcmp	-
+08014b38	mem_equal	returns 1 if equal
+08026c58	fb_copy	logo pixels -> fb 0x20004234, <=0x6400
+0801c868	sc7a20_probe	WHO_AM_I 0x0F == 0x11 via PB10/PB11, addr 0x32/0x33
+0801c7dc	sc7a20_config	CTRL1..5 = 57 00 00 08 00
+0801e1d4	i2c_b_read_regs	dev 0x32/0x33
+0801e31e	i2c_b_write_regs	-
+08015fc8	accel_init	i2c_b_init + probe + config
+08016f50	config_save	0:CONFIG.TXT, FA_WRITE|FA_OPEN_ALWAYS
+0801b64c	pc1_set	HardFault, VIN<4.5V (heating/power)
