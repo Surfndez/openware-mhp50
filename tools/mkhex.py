@@ -3,9 +3,13 @@
 
 The stock MHP50 hex (MHP50APPV302_Part1.hex and the others) has records of 16
 data bytes, each inside one 16-byte-aligned row, type 04 for the upper address
-bits, type 05 for the start address and CRLF line ends. objcopy splits rows at
-section boundaries instead (an 8-byte record at 0x08010110, the end of the
-vector table, is followed by rows starting at 0x08010118). The stock bootloader's DFU disk is only known to accept the stock form.
+bits, type 05 for the start address and CRLF line ends. The rows matter: the
+bootloader collects records in a 256-byte page buffer and silently drops a
+record that does not fit the rest of it, together with the records after it,
+and still renames the file .rdy (docs/mhp50.md 1.7). objcopy splits rows at
+section boundaries (an 8-byte record at 0x08010110, the end of the vector
+table, is followed by rows starting at 0x08010118); as it is, the probe would
+lose 1711 bytes.
 
 Usage: mkhex.py OUTPUT.hex INPUT.hex
 """

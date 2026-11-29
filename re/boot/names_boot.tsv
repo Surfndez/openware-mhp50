@@ -1,0 +1,217 @@
+# MHP50 Miniware bootloader (dump 0x08000000-0x0800FFFF) — function names; addr<TAB>name<TAB>evidence
+08000118	__main	Keil entry: bl __scatterload
+08000120	__scatterload	table 0x0800C72C..0x0800C74C
+08000154	__decompress	LZ, handler of the RW region
+080001b0	__scatterload_zeroinit	ZI 0x200001B0..0x20004B98
+080001d4	__rt_entry	calls main 0x08007A28
+08000206	__set_MSP	msr MSP,r0 if privileged
+08000214	Reset_Handler	vector 1: SystemInit, __main
+08000258	dbg_printf	printf to UART4 (fputc 0x080076B4)
+080002dc	strlen	word-at-a-time strlen
+0800031a	strcat	append src to dst
+08000332	memcpy	(dst, src, n)
+08000420	memset	(dst, n, val)
+08000650	adc_deinit	APB2PRSTR ADC1 pulse
+0800063a	adc_cmd	CTLR2.ADON
+080006b4	adc_init	ADC_Init struct
+08000704	adc_regular_channel_config	SAMPTR/RSQR
+08000778	adc_reset_calibration	CTLR2 |= 8
+08000796	adc_start_calibration	CTLR2 |= 4
+080007a0	adc_tsvref_cmd	CTLR2 bit 23
+080007bc	svc_op3_accel_xyz	len>5: 3 x int16 from SC7A20 regs 0x28..0x2D
+080007d2	hex_nibble	0-9 a-f A-F
+080007fc	hex_byte	two hex chars -> byte, 0xFFFF on error
+08000858	bkp_read16	*(0x40006C00+off)
+08000868	bkp_write16	*(0x40006C00+off)=v
+080008d4	crc32	table 0x0800BE3C, init 0xFFFFFFFF, no final xor
+08000900	usb_ctr_lp	USB correct-transfer dispatch to EP callbacks
+08000b78	app_not_init_image	0 if word@0x08010000 == 0xA5A55A5A (bytes at 0x0800BDE4)
+08000c20	dma_deinit	DMA channel reset
+08000d50	dma_init	DMA channel init
+08000e40	hex_checksum_bad	sum of bytes + checksum != 0
+08000e88	mem_equal	1 if equal
+08000eae	obf_xor	XOR every byte with one byte derived from a 16-bit key
+08000ed2	obf_xor2	same XOR, used for encrypting
+08000ef6	id_fail_path	0xA5A55A5A image -> b 0x08010010; else boot counter path 0x08000D8C
+08001068	crc32_is	crc32(buf,n) == expected
+08001220	delay_ms	SysTick ms counter 0x20000070
+08001250	delay_tim2	TIM2 CNT busy wait
+08001278	delay_loop	n * (SystemCoreClock>>22) empty loop (1-Wire timing)
+080012c4	exti_clear	EXTI_INTFR
+080012d0	exti_init	EXTI line 18 (USB wakeup)
+08001340	board_op0_init	PWR+BKP clocks, PWR DBP=1, TIM2 init, PC0 open drain 1
+08001364	board_op	0 init, 1 Init Err, 2 Init OK, 3 Not e-Design, 4 Demo Mode, 5 IDChip Err, 6 WWDG write, 7 ADC, 8 delay ms, 9 delay TIM2, 10 IDChip Save Err
+080013fc	demo_mode_stall	every >=10000 ticks: Demo Mode + ~60 busy waits
+0800143c	flash_erase_page256	FTER + STRT on 256-byte page
+08001468	flash_lock_fast	CTLR |= FLOCK
+08001478	flash_program_page256	FTPG 64 words + PGSTART
+080014c8	flash_unlock_fast	KEYR + MODEKEYR
+080014e4	uart4_init_1M	UART4 1 Mbaud TX PC10
+080014f4	rgb_led_color	0 off,1 red,3 green,5 blue,6 white (GRB)
+0800153a	rgb_led_init	SPI2 PB15 + DMA1 ch5, color 0
+08001568	rgb_led_refresh	restart DMA
+08001572	lcd_clear	fill 160x80 black
+08001582	lcd_init_all	lcd_init(3), backlight pct*10, window, clear
+080015b8	lcd_draw_logo	BMP 0x0800997C
+080015c8	lcd_draw_text	(x,y,w,h,font,str)
+0800160c	usb_dev_init	USBD MSC init
+0800165c	usb_reconnect	CNTR.FRES, D+ pull-up off, PA11/PA12 low 300 ms, re-init
+08001688	fan_pin_off	PA1 output 0
+080016a8	ext_index	index after first '.'
+080016e6	gpio_init	GPIO_Init
+08001790	gpio_bcr	BCR = mask
+08001794	gpio_bshr	BSHR = mask
+08001798	gpio_write_raw	BSHR/BCR by value
+080017a4	ow_pc0_in	read PC0
+080017b0	ow_pc0_out	PC0 = v
+080017d0	svc_op2_nop	len<4 -> 1 else 0
+08001838	id_block_copy	copy from 0x08002A00
+08001850	id_block_addr	(373<<13)^(233<<10)^0x82D2E00 = 0x08002A00
+08001870	uid_copy	from (313<<17)^(157<<7)^0x1D8DB968 = 0x1FFFF7E8
+080018a4	prime_below	largest odd prime < n (constant obfuscation)
+080018da	adc_read_into	*p = adc_read(*p)
+080018e8	millis	0x20000070
+080018f4	crc16_ow	1-Wire CRC16, inverted
+0800194a	adc_buffer_cal	10 samples, sort, 0x800 - avg of middle 6
+08001a6e	svc_op0_hwver	5 bytes block[0x18..0x1D) xor key: "1.00"
+08001b06	svc_op1_ver	5 bytes block[0x1D..0x22) xor key: "1.00"
+08001ba0	adc_init_pa3	PA3 analog, ADC /8, calibration -> 0x2000007A, TSVREFE
+08001c50	adc_read	single conversion + calibration, clamp 0..4095
+08001ca8	gpio_cfg	(port, mask, mode), 50 MHz, enables IOPA..IOPD once
+08001ce4	gpio_in	INDR & mask
+08001cf4	gpio_clr	BCR
+08001d00	gpio_set	BSHR
+08001d0c	gpio_write	(port, mask, v)
+08001d1c	ow_pc0_init	PC0 open drain, 1
+08001d3c	idchip_read	0xF0 addr16, n bytes
+08001d6c	idchip_read_rom	0x33, 8 bytes; hangs if no presence
+08001d94	idchip_write	8-byte rows: 0x0F, 0xAA check, 0x55 copy, 10 ms
+08001e7c	backlight_set_pct	TIM1 CH1CVR = pct*50/100
+08001ed8	lcd_fill	w*h 16-bit pixels
+08001f14	lcd_set_window	rot 0/1: x+26,y+1; rot 2-4: x+1,y+26
+08001fa8	lcd_draw_row	one BMP row
+08001fd4	lcd_cs_pa4	PA4
+08001ffc	nop_init	returns 0
+08002000	bl_service	0x08002001 entry: (op, buf, len, &state, tick)
+08002054	lcd_init	PD5/PD6 out 1, SWRESET x2, SLPOUT, frame/power/gamma, COLMOD 05, MADCTL by rotation, INVON, DISPON
+080022bc	accel_i2c_pins	PB10/PB11 open drain 1
+080022f4	accel_read_xyz	(H<<8|L)>>4 for X,Y,Z
+08002364	rgb_led_timing	SPI bit patterns for the LED (hypothesis)
+080023f0	rgb_led_spi2_init	SPI2 /4? MOSI PB15
+08002478	rgb_led_set	24 bits G,R,B -> SPI patterns
+08002500	rgb_led_dma	DMA1 ch5 mem->SPI2
+08002564	spi1_init	PA5/PA7 AF, PA6 in, PA4 CS=1, PB14 CS=1; master, CPOL1 CPHA1, /4, 8 bit
+08002600	spi1_xfer	8 or 16 bit
+0800266c	spi1_width	re-init with DFF for 8/16 bit
+080026b4	spi1_write_buf	n bytes, 8 or 16 bit
+08002780	w25q_cs	PB14
+080027b8	uart_init	USART_Init on UART4, TX PC10
+0800280c	w25q_erase4k	0x20
+08002864	w25q_read	0x03
+080028c6	w25q_sync	used by disk_ioctl
+08002920	w25q_write	page program split at 256
+08002970	HardFault_Handler	b .
+08002972	svc_demo_check	BKP DR1..DR3: status!=0xF && !(bit0) -> Not e-Design + hang; counter>49 -> demo_mode_stall
+080029c0	i2c_start	soft I2C PB10/PB11
+08002a28	hex_program_chunk	pass 2: 256-byte buffer, flush on 256-aligned end or gap, window 0x08010000..0x08072000
+08002c14	hex_validate_chunk	pass 1 per 4 KB chunk
+08002cd0	dfu_validate_file	open, read 4 KB, pass 1
+08002d7c	hex_parse_record	type 00/04 decoded, 01/02/03/05 accepted
+08002e52	hex_check_line	':' len==2n+13 type<=5 checksum CRLF; type 01 -> 9
+08002efc	dfu_program_file	open, read 4 KB, pass 2
+08002fa8	dfu_find_hex	first root entry whose text after the first '.' is "hex", name < 33 chars
+0800305c	dfu_task	700 ms quiet -> find -> validate -> program -> rename -> USB reconnect
+080030ec	i2c_read_byte	soft I2C
+0800318c	i2c_write_byte	soft I2C
+080031dc	i2c_stop	soft I2C
+0800321c	accel_read_reg	addr 0x32 W reg, 0x33 R
+08003270	i2c_wait_ack	soft I2C
+080032dc	iwdg_init	(prescaler, reload), reload, enable
+08003304	iwdg_reload	0xAAAA
+08003314	iwdg_set_prescaler	PSCR
+08003320	iwdg_set_reload	RLDR
+0800332c	iwdg_write_access	0x5555
+08003394	halt_feeding_iwdg	for(;;){reload; 10 ms}
+080033a0	tim2_init	(period, prescaler) and enable
+080033d6	flash_write	read-modify-write of 256-byte pages
+080034b8	dfu_volume_prepare	mount 0:, mkfs if needed, label MHP50_DFU
+0800354c	jump_to_app	MSP=[base], blx [base+4]
+08003558	key_event	pattern 0xF0 -> 0x20000076 = 1 (PC8) / 3 (PC9)
+08003578	keys_init	PC8, PC9 input pull-up
+0800359c	tim1_backlight_init	PA8 AF, TIM1 PSC 95 ARR 49 PWM1 CH1, MOE, enable
+0800362c	lcd_cs	CS PA4
+0800363c	lcd_dc	DC PD5
+08003658	lcd_write_byte	CS low, 8 bit, CS high
+08003674	lcd_write_u16	two bytes
+08003688	lcd_write_cmd	DC low, byte, DC high
+08003748	nvic_priority_group	AIRCR = 0x05FA0000 | 0x500
+08003898	pwr_backup_access	PWR_CTLR.DBP
+0800391c	id_check	block CRC, IDChip pages, UID, ROM, flash CRC, key 0x0800FFF0 -> BKP DR1..DR3
+08003ba4	rcc_adc_prescaler	CFGR0 ADCPRE
+08003bb8	rcc_ahb_clk	AHBPCENR
+08003bd0	rcc_apb1_clk	APB1PCENR
+08003be8	rcc_apb2_clk	APB2PCENR
+08003c00	rcc_apb2_reset	APB2PRSTR
+08003c18	rcc_get_clocks	HSE_VALUE 32 MHz, PLL input 8 MHz
+08003cd8	rcc_usb_prescaler	CFGR0 USBPRE
+08003cf0	rgb_led_set3	wrapper
+08003d00	dfu_led_sequence	first 4 s: white, red, green, blue
+08003d80	RTC_IRQHandler	alarm: re-enable SysTick
+08003dc0	dfu_rename_result	.hex -> .rdy (0) or .err
+08003e70	bkp_read_words	via table 0x0800BDE8
+08003ea4	ow_read_byte	1-Wire PC0
+08003ee2	idchip_read_scratchpad	0xAA + CRC16
+08003f82	ow_reset	presence
+080040c6	spi_cmd	SPE
+080040ea	spi_flag	STATR & flag
+080040f8	spi_send	DATAR = v
+080040fc	spi_init	SPI_Init
+080043b0	set_sysclk_96_hse	HSE on, PLL x12 (CFGR0 |= 0x290000), HPRE/PPRE1/PPRE2 /1
+08004434	usb_clock_init	USB prescaler for 96 MHz, APB1 USB clock
+080044e0	busy_delay	200 x n empty loops
+08004914	SysTick_Handler	ms++, every 15 ms sample PC8/PC9
+0800493c	SystemInit	RCC reset, set_sysclk_96_hse, VTOR = 0x08000000
+0800498c	tick_inc	0x20000070++
+08004af8	millis_since	elapsed
+08004b14	msg_demo_mode	"Demo Mode"
+08004b40	msg_not_edesign	"Not e-Design" "  Product!"
+08004b8c	msg_idchip_save_err	"IDChip Save Err"
+08004bbc	msg_idchip_err	"IDChip Err"
+08004be8	msg_init_err	"Init Err"
+08004c14	msg_init_ok	"Init OK"
+08004d88	msc_data_out	64-byte packets -> 4 KB sector at W25Q 0x200000+LBA*4096; arms 700 ms quiet timer
+08004dec	msc_scsi_cmd	SCSI commands, 0x200 blocks
+08005160	uid_key_check	UID == words@0x0800FFF0 ^ 0x0800FFF0
+08005222	lcd_draw_bmp	16-bit BMP <=160x80, centered
+080053c4	usart_cmd	UE
+080053e8	usart_init	USART_Init
+080056f0	USBWakeUp_IRQHandler	EXTI clear
+080056f8	usb_pins_low	PA11/PA12 output 0
+08005730	usb_pins_af	PA11/PA12 AF, ODR 1
+0800576c	usb_irq_init	EXTI18, NVIC USB_LP 1/0, USBWakeUp
+080057bc	usb_istr	USBD interrupt
+08005938	USB_LP_CAN1_RX0_IRQHandler	b usb_istr
+0800593c	usb_port_connect	EXTEN_CTR USBD pull-up, PA11/PA12
+08005a4c	pa9_init	PA9 output
+08005a5c	pa9_write	PA9 = v
+08005b24	wwdg_clear_flag	WWDG_STATR = 0
+08005b30	wwdg_set_counter	WWDG_CTLR = v & 0x7F
+08005b40	bkp_write_words	via table 0x0800BDE8
+08005b74	ow_write_byte	1-Wire PC0
+08005bb0	ow_reset_rom	reset + 0xCC (or 0xA5 resume) + cmd
+08005bec	idchip_write_scratchpad	0x0F + CRC16 check
+08007a28	main	clocks, IWDG, key PC8, LCD, logo, id_check, jump or DFU loop
+08006e8c	f_mount	by use (hypothesis)
+080068f4	f_mkfs	by use (hypothesis)
+08006ed4	f_open	by use (hypothesis)
+080070d2	f_read	by use (hypothesis)
+0800682e	f_close	by use (hypothesis)
+08007070	f_opendir	by use (hypothesis)
+08007206	f_readdir	by use (hypothesis)
+0800684c	f_closedir	by use (hypothesis)
+08007246	f_rename	by use (hypothesis)
+080074b0	f_unlink	by use (hypothesis)
+08006860	f_getlabel	by use (hypothesis)
+08007344	f_setlabel	by use (hypothesis)
+080067a2	disk_read	W25Q 0x200000 + sector*4096; buffer not advanced for count>1
+080067ec	disk_write	erase 4 KB + write
