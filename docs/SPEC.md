@@ -66,8 +66,22 @@ https://forum.minidso.com/forum.php?mod=viewthread&tid=5652. Скачаны ка
 - Режим DFU (A при подключении): тот же 1a86:e3e2 и та же геометрия, том `MHP50_DFU`, FAT12 с
   4-КБ секторами, раздел с сектора 63. Файлы прошлого обновления сохранились —
   `MHP50APPV302_Part1.rdy`, `MHP50APPV302_Part2.rdy`, `MHP50UIV201.rdy` (20 октября), то есть на плитке
-  APP V3.02 и UI V2.01; рядом `System Volume Information` и `.fseventsd` от macOS. Снимок тома —
-  `/tmp/mhp50_dfu_disk.img` на ВМ 302.
+  APP V3.02 и UI V2.01; рядом `System Volume Information` и `.fseventsd` от macOS.
+- Пробник (`fw/probe/`, `make install`): `tools/dfu.sh` скопировал `probe.hex` на диск DFU, загрузчик
+  переименовал его в `probe.rdy` с первой попытки; после переподключения без кнопок плитка пискнула и
+  появилась как 1209:0003, `make info` — «probe, protocol 1, app base 0x08010000» с id этой сборки.
+  Загрузчик запускает чужой образ с 0x08010000.
+- `make dump` (6 мин 57 с) → `vendor/miniware/dump/`:
+  - байты опций `A5 5A 00 FF FF 00 FF 00 FF 00 FF 00 FF 00 FF 00`: защиты чтения нет (RDPR = 0xA5), защиты
+    записи нет (WRPR = 0xFF), USER = 0x00; `FLASH_OBR` (0x4002201C) = 0x03FFFC00 — RDPRT = 0, WDG_SW = 0:
+    **сторож аппаратный**, идёт с каждого сброса; регистры IWDG при работе пробника: PSCR = 5 (/128),
+    RLDR = 0xC35 (≈ 10 с при LSI 40 кГц) — их ставит загрузчик;
+  - UID `F9 F0 72 7B 54 50 BF BC 39 E3 39 E3`; 12 байт по 0x0800FFF0 `09 0F 72 73 A4 AF BF B4 C9 1C 39 EB`
+    = UID ^ 0x0800FFF0 пословно — как в `docs/mhp50.md` §1.5;
+  - загрузчик 64 КБ: SP 0x20004B98, Reset 0x08000215;
+  - W25Q64: занято только 0x200000–0x3FFFFF — том `MHP50_DFU` (метка по 0x241000; сверен с образом тома,
+    снятым через диск DFU до установки: из 512 блоков по 4 КБ отличаются 4 — каталог и данные `probe.hex`) и
+    0x400000–0x5FFFFF — том `MHP50_APP` (`CONFIG.TXT` с 0x445000 байт в байт как на диске); остальное 0xFF.
 
 ## 4. Из сети, не проверено
 
