@@ -1,19 +1,31 @@
 /*
- * Application for the Miniware MHP50, no heating yet. The loader (fw/loader/) starts it at 0x08012000. It starts the
- * screen, the fan, the LED and the two buttons, and once a second reads the module in the socket and the sensors.
- * Any module offers two modes: a constant temperature set with the buttons (A and B, 5 C a press) or a profile picked
- * from the .gcode files on the disk (A and B pick the file); a long A changes the mode, a long B starts and stops.
- * The profile runner (profile.c) walks the setpoint by time and asks for the fan, the LED and the beeps of the
- * profile's M200, M150 and K150, which this file applies; the setpoint itself goes nowhere yet. The six lines of the
- * screen go into the text log in the noinit RAM ring whenever they change. The application answers the vendor
- * requests of mhp50.h over USB: info, memory reads, reads of the external W25Q64, a button press, reset, clearing the
- * fault record. Whatever faults ends in fault.c, which resets into the loader.
+ * Application for the Miniware MHP50. The loader (fw/loader/) starts it at 0x08012000. It chooses the power input once
+ * (heater.c), starts the screen, the fan, the LED and the two buttons, and once a second reads the module in the
+ * socket and the sensors. Any module offers two modes: a constant temperature set with the buttons (A and B, 5 C a
+ * press) or a profile picked from the .gcode files on the disk (A and B pick the file); a long A changes the mode, a
+ * long B starts and stops. The profile runner (profile.c) walks the setpoint by time and asks for the fan, the LED and
+ * the beeps of the profile's M200, M150 and K150, which this file applies.
+ *
+ * A plate heats in both modes through the stock's regulator (regulator.c) and heater (heater.c): to the constant
+ * temperature with the boost of the stock's Heat, or to the profile's setpoint without it, off during a K201 wait.
+ * A start is refused for an adapter ("Adapter: no heat"), unless the input is the DC jack at 8 V or more ("Low
+ * voltage"), without an answer from the tilt sensor ("No tilt sensor") and when the heater resistance measured in
+ * idle is outside 2.00-10.00 ohm ("No plate"). The stock's protections stop the run and say why on line 3: no plate
+ * (the thermocouple open, or R outside 2.00-7.00 ohm), the plate tilted ("Over turn"), the module body above 80 C
+ * ("Body hot"), VIN below 8 V twice or below 4.5 V once ("Low voltage"); so do a module lost or changed and a tilt
+ * sensor that stops answering. The stock's TIME OVER is left out by the owner's choice: constant temperature heats
+ * until it is stopped (docs/SPEC.md 1). A stop, the end of a profile or a fault turns the heater off at once.
+ *
+ * The six lines of the screen go into the text log in the noinit RAM ring whenever they change, the regulator a line
+ * every period. The application answers the vendor requests of mhp50.h over USB: info, memory reads, reads of the
+ * external W25Q64, a button press, reset, clearing the fault record. Whatever faults ends in fault.c, which resets into
+ * the loader.
  *
  * Over the same USB the host sees the stock disk (msc.c) and writes profile files onto it; the firmware reads the
  * disk only (disk.c): it lists the G-code files at the start and again once the host has stopped writing for a second.
  * USB runs in its interrupt; what needs SPI1 (the W25Q64 reads and writes) waits for the main loop and board_idle().
  *
- * Nothing here drives the heater (PB1, PB13, PD4), the input switches (PC6, PC7) or PC0-PC2.
+ * Nothing here touches PC0-PC2.
  */
 
 #include "adc.h"
@@ -22,6 +34,7 @@
 #include "disk.h"
 #include "fan.h"
 #include "fonts.h"
+#include "heater.h"
 #include "lcd.h"
 #include "led.h"
 #include "log.h"
@@ -29,6 +42,8 @@
 #include "module.h"
 #include "msc.h"
 #include "profile.h"
+#include "regulator.h"
+#include "tilt.h"
 #include "usb.h"
 #include "spi.h"
 
@@ -46,19 +61,12 @@
 #define PLATE_MAX_DC        3500
 #define ADAPTER_MAX_DC      4000
 
-/* pwr_select_input 0x08016DF8: the stock's input sources */
-#define SOURCE_NONE         0u              /* equal codes */
-#define SOURCE_DC           1u
-#define SOURCE_USB          2u
-
-/* pwr_read_vin_mV 0x08015E00: mV = code * 0x80E80 >> 16, that is 3300 / 4096 * 10 */
-#define VIN_SCALE           0x80E80u
-
 static volatile uint32_t ticks_ms;
 
 void SysTick_Handler(void)
 {
     ticks_ms++;
+    heater_tick_1ms();
     buttons_tick(ticks_ms);
 }
 
@@ -246,19 +254,31 @@ static void set_notice_bad_file(unsigned line)
     }
 }
 
+/* What line 3 says when the heating is refused or stopped, by enum regulator_fault. */
+static const char *const fault_text[] = {
+    [REGULATOR_NO_PLATE] = "No plate", [REGULATOR_OVER_TURN] = "Over turn", [REGULATOR_BODY_HOT] = "Body hot",
+    [REGULATOR_LOW_VOLTAGE] = "Low voltage", [REGULATOR_NO_TILT] = "No tilt sensor",
+};
+
 static void stop_run(const char *reason)
 {
+    regulator_stop();
     state = UI_IDLE;
     put_str(notice, reason);
-    log_printf("run stopped\n");
+    log_printf("run stopped%s%s\n", reason[0] != '\0' ? ": " : "", reason);
 }
 
 static void start_run(void)
 {
     uint32_t now = ticks_ms;
+    enum regulator_fault refusal;
 
     if (sensed.m.cls == MODULE_NONE) {
         put_str(notice, "No module");
+        return;
+    }
+    if (sensed.m.cls != MODULE_PLATE) {
+        put_str(notice, "Adapter: no heat");
         return;
     }
     if (mode == UI_PROFILE) {
@@ -279,6 +299,12 @@ static void start_run(void)
         }
         setpoint_dc = PROFILE_SETPOINT_OFF;
         put_name(run_name, prof.name[0] != '\0' ? prof.name : disk_file(selected)->name, sizeof run_name - 1u);
+    }
+    /* The last checks, before the heater is armed: the DC jack at 8 V or more, the tilt sensor, R in idle. */
+    refusal = regulator_start(sensed.m.subtype, now);
+    if (refusal != REGULATOR_OK) {
+        put_str(notice, fault_text[refusal]);
+        return;
     }
     run_module = sensed.m;
     run_start_ms = now;
@@ -358,10 +384,42 @@ static void run_profile(void)
         uint32_t now = ticks_ms;
 
         if (profile_tick(&run, now, measured_dc(), &setpoint_dc) == PROFILE_FINISHED) {
+            regulator_stop();
             run_s = (now - run_start_ms) / 1000u;
             state = UI_DONE;
             log_printf("run done\n");
         }
+    }
+}
+
+/*
+ * The heater follows the run: to the constant temperature with the boost, a new one ending the burst under way as the
+ * stock's Heat does; or to the profile's setpoint without the boost, off during a K201 wait. A protection that trips
+ * stops the run. Out of a run the heater is off.
+ */
+static void drive_heater(void)
+{
+    uint32_t now = ticks_ms;
+    enum regulator_fault fault;
+
+    if (state != UI_RUNNING) {
+        if (regulator_active()) {
+            regulator_stop();
+        }
+        return;
+    }
+    if (mode == UI_HOLD) {
+        regulator_set_target(hold_dc, true, true);
+    } else if (setpoint_dc == PROFILE_SETPOINT_OFF) {
+        regulator_enable(false);
+    } else {
+        regulator_set_target(setpoint_dc, false, false);
+        regulator_enable(true);
+    }
+    regulator_tick(now);
+    fault = regulator_check(now);
+    if (fault != REGULATOR_OK) {
+        stop_run(fault_text[fault]);
     }
 }
 
@@ -388,8 +446,8 @@ static void read_sensors(void)
     sensed.mcu_c = adc_mcu_temp_c();
     sensed.ntc_dc = module_ntc_dc(sensed.pa3);
     sensed.plate_dc = module_plate_dc(sensed.m.subtype, sensed.pc5, sensed.ntc_dc);
-    sensed.source = sensed.pc3 > sensed.pa2 ? SOURCE_DC : sensed.pa2 > sensed.pc3 ? SOURCE_USB : SOURCE_NONE;
-    sensed.vin_mv = (uint32_t)(sensed.source == SOURCE_DC ? sensed.pc3 : sensed.pa2) * VIN_SCALE >> 16;
+    sensed.source = heater_source();
+    sensed.vin_mv = heater_vin_mv();
 
     clamp_hold();
     if (state == UI_RUNNING && !module_same(&sensed.m, &run_module)) {
@@ -457,7 +515,11 @@ static void compose(char lines[LINES][LINE_LEN])
     if (profile_running()) {
         p = put_int(put_str(lines[4], "Step "), run.idx < run.prof->n_steps ? run.idx + 1 : run.prof->n_steps);
         p = put_int(put_str(p, "/"), run.prof->n_steps);
-        put_str(put_int(put_str(p, " fan "), fan_applied), "%");
+        p = put_str(put_int(put_str(p, " fan "), fan_applied), "%");
+        put_str(put_int(put_str(p, " heat "), regulator_output_pct()), "%");
+    } else if (state == UI_RUNNING) {
+        p = put_str(put_int(put_str(lines[4], "Fan "), fan_applied), "% heat ");
+        put_str(put_int(p, regulator_output_pct()), "%");
     } else {
         p = put_str(put_int(put_str(lines[4], "Fan "), fan_applied), "% VIN ");
         put_str(put_int(p, (int32_t)sensed.vin_mv), "mV");
@@ -502,9 +564,15 @@ static void redraw(void)
 static void log_sensors(void)
 {
     static const char *const source_names[] = { [SOURCE_NONE] = "none", [SOURCE_DC] = "DC", [SOURCE_USB] = "USB-C" };
+    int16_t xyz[3];
 
     log_printf("sensors: VIN %lu mV %s, MCU %d C, PA2 %u PA3 %u PC3 %u PC5 %u PB0 %u\n", (unsigned long)sensed.vin_mv,
                source_names[sensed.source], (int)sensed.mcu_c, sensed.pa2, sensed.pa3, sensed.pc3, sensed.pc5, sensed.pb0);
+    if (tilt_read(xyz)) {
+        log_printf("tilt: x %d y %d z %d\n", xyz[0], xyz[1], xyz[2]);
+    } else {
+        log_printf("tilt: no answer\n");
+    }
 }
 
 
@@ -529,6 +597,8 @@ int main(void)
     spi1_init();
     lcd_init();
     adc_init();
+    heater_init();
+    tilt_init();
     module_init();
     led_init();
     fan_init(ticks_ms);
@@ -572,6 +642,7 @@ int main(void)
             }
         }
         run_profile();
+        drive_heater();
         update_outputs();
         sound_beeps();
         if (redraw_now || state != state_before) {

@@ -13,6 +13,9 @@
 
 #define XPSR_ALIGN_PAD  (1u << 9)   /* the hardware inserted a word to align the frame to 8 bytes */
 
+#define PIN_HEATER_PWM      1       /* PB1, TIM3_CH4 (heater.c) */
+#define PIN_HEATER_ENABLE   13      /* PB13 */
+
 /* The frame is r0-r3, r12, lr, pc, xpsr; called from Default_Handler below, still in handler mode. */
 void fault_record_and_reset(const uint32_t *frame) __attribute__((noreturn, used));
 
@@ -20,6 +23,13 @@ void fault_record_and_reset(const uint32_t *frame)
 {
     uint32_t ipsr;
     volatile struct fault_record *fault = &noinit.fault;
+
+    /* The heater off first, with plain register writes: a fault further on must not leave the PWM running until the
+     * watchdog. CCR4 = 0, PB1 a push-pull output at 0, PB13 = 0. */
+    TIM3->CH4CVR = 0;
+    GPIOB->BCR = 1u << PIN_HEATER_PWM;
+    GPIOB->CFGLR = (GPIOB->CFGLR & ~(0xFu << (4u * PIN_HEATER_PWM))) | (GPIO_OUT_PP << (4u * PIN_HEATER_PWM));
+    GPIOB->BCR = 1u << PIN_HEATER_ENABLE;
 
     __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
     fault->image_id = (uint32_t)vectors[VECTOR_ID_WORD];

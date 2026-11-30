@@ -1,0 +1,80 @@
+#ifndef HEATER_H
+#define HEATER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* pwr_select_input 0x08016DF8: the stock's input sources (0x2000083C) */
+#define SOURCE_NONE         0u              /* equal codes: neither switch closed */
+#define SOURCE_DC           1u              /* PC6 = 1 */
+#define SOURCE_USB          2u              /* PC7 = 1 */
+
+/* What the heater is doing (the stock's phase 0x20000874). */
+enum heater_phase {
+    HEATER_IDLE,                            /* off */
+    HEATER_BURST,                           /* PWM on, SysTick counts the burst down */
+    HEATER_RMEAS,                           /* the burst is over, the resistance is being measured */
+};
+
+/*
+ * Choose the power input once, as the stock does at boot, and log the choice; set up PB13, PD4 and TIM3 with the
+ * heater off. adc_init first.
+ */
+void heater_init(void);
+
+/* The input chosen at boot, SOURCE_*. */
+unsigned heater_source(void);
+
+/* pwr_read_vin_mV 0x08015E00: one conversion of the chosen input's channel (PC3 from DC, PA2 otherwise), in mV. */
+uint32_t heater_vin_mv(void);
+
+/* From SysTick_Handler every millisecond: the burst countdown and the PD4 toggle every 10 ms. */
+void heater_tick_1ms(void);
+
+/* Heater off at once: CCR4 = 0, PB1 a GPIO output at 0, PB13 = 0; a burst or a measurement under way is dropped. */
+void heater_off(void);
+
+/*
+ * The resistance measured in idle, as the stock measures it before heating (plate_rmeas 0x08025320 with
+ * heater_test_pulse 0x080168BC): PB13 = 1 and a pulse of about 10 us at CCR4 = 5, V1 30 ms later, PB13 = 0, V2 30 ms
+ * later. Stores and returns it, 0.01 ohm, 0 outside 2.00-10.00 ohm. Takes about 60 ms, calling board_idle() while it
+ * waits; from HEATER_IDLE only.
+ */
+uint16_t heater_rmeas_idle(void);
+
+/*
+ * The start of a run, after heater_rmeas_idle(): the duty limit from vin_mv and that resistance, as the stock enters
+ * Heat (ui_task_75ms 0x080176A0); VIN sampling asked for, as ui_heat_screen 0x08027090 does.
+ */
+void heater_begin(uint32_t vin_mv);
+
+/* Ask for the next VIN sampling during bursts (plate_vin_sample_req 0x0801CE38). */
+void heater_request_vin_sampling(void);
+
+/*
+ * plate_vin_sampling 0x0801DC80, during a burst: 5 VIN samples 100 ms apart, then the duty limit from the peak VIN
+ * sampled since the plate was switched on (it only grows, as the stock's).
+ */
+void heater_vin_sampling(uint32_t now_ms);
+
+/* A burst of ms milliseconds at the limited duty, PB13 = 1; from HEATER_IDLE only. */
+void heater_burst(uint32_t ms);
+
+/* End the burst under way at the next millisecond (heater_cut_ontime 0x08016868). */
+void heater_cut(void);
+
+enum heater_phase heater_phase(void);
+
+/*
+ * plate_rmeas_after_pulse 0x08015CF0, in HEATER_RMEAS, called again and again: true when the measurement is over,
+ * the resistance stored and the heater back in HEATER_IDLE.
+ */
+bool heater_rmeas_step(uint32_t now_ms);
+
+/* The last measured heater resistance in 0.01 ohm, 0 when not valid (outside 2.00-10.00 ohm) or none since boot. */
+uint16_t heater_resistance(void);
+
+/* The PWM duty a burst runs at now, percent. */
+uint8_t heater_duty_pct(void);
+
+#endif

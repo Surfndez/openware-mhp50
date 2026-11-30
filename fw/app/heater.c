@@ -1,0 +1,355 @@
+/*
+ * The power input and the heater, as the stock application V3.02 drives them (docs/mhp50.md 4, 7):
+ *   - the input is chosen once at boot from the raw codes of PC3 (DC jack) and PA2 (USB-C), and PC6 or PC7 closes its
+ *     switch (pwr_select_input 0x08016DF8);
+ *   - the heater is PWM on PB1 from TIM3 channel 4, PWM mode 1, 96 MHz / 3 (PSC = 2) / 320 = 100 kHz (heater_hw_init
+ *     0x0801C238, heater_tim3_init 0x0801DD68), on in bursts counted down in SysTick (heater_ontime_tick_1ms
+ *     0x0801C3D8); PB13 is high from the start of a burst through the first half of the resistance measurement after
+ *     it (plate_rmeas_after_pulse 0x08015CF0); PD4 toggles every 10 ms in SysTick, heating or not (SysTick_Handler
+ *     0x080257F0);
+ *   - before the first burst the resistance is measured in idle, after a short pulse at CCR4 = 5 (plate_rmeas
+ *     0x08025320, heater_test_pulse 0x080168BC);
+ *   - the duty holds the power to the input's limit (heater_calc_duty_limit 0x080164BC, plate_current_from_power
+ *     0x0801DAB8, heater_set_pwm_percent 0x0801C39C), again after VIN has been sampled under load (plate_vin_sampling
+ *     0x0801DC80, pwr_vin_peak_track 0x08016888, pwr_update_duty_limit 0x080168F8).
+ * Only a plate from the DC jack heats, at the stock's default DC_PwrMax of 90 W: there is no USB-PD here. The stock's
+ * float arithmetic of the duty limit is in integers with the same truncations, except Vref = peak * 1.005 (see
+ * heater_vin_sampling).
+ *
+ * The stock leaves PB1 in its alternate function with CCR4 = 0 and PB13 high from boot on; here the heater is off
+ * outside a burst and the measurements: CCR4 = 0, PB1 a GPIO output at 0, PB13 = 0.
+ *
+ * SysTick ends a burst on its own, so a burst keeps its length while the main loop waits; it reconfigures PB1 only in
+ * HEATER_BURST, and the main loop only outside it, so the two never modify GPIOB->CFGLR at the same time.
+ */
+
+#include "heater.h"
+#include "adc.h"
+#include "board.h"
+#include "log.h"
+
+#define PIN_PWM             1               /* PB1, TIM3_CH4 */
+#define PIN_ENABLE          13              /* PB13 */
+#define PIN_TOGGLE          4               /* PD4 */
+#define PIN_SWITCH_DC       6               /* PC6 */
+#define PIN_SWITCH_USB      7               /* PC7 */
+
+/* 96 MHz / (PWM_PSC + 1) / PWM_PERIOD = 100 kHz; the compare value is the duty times PWM_PERIOD / 100. */
+#define PWM_PSC             2u
+#define PWM_PERIOD          320u
+#define DUTY_MAX_PCT        96u
+#define DUTY_NO_R_PCT       20u             /* heater_calc_duty_limit with no resistance known */
+
+#define TOGGLE_MS           10u
+
+#define VIN_SCALE           0x80E80u        /* mV = code * 0x80E80 >> 16, that is 3300 / 4096 * 10 */
+#define DC_POWER_W          90u             /* DC_PwrMax, the stock's default */
+#define VIN_SAMPLES         5u
+#define VIN_SAMPLE_MS       100u            /* a sample comes more than this long after the previous one */
+
+#define RMEAS_WAIT_MS       30u
+#define R_MIN_COHM          200u
+#define R_MAX_COHM          1000u
+#define V1_OFFSET_MAX       100u            /* from this code on V1 is not taken off */
+#define TEST_PULSE_COMPARE  5u              /* heater_test_pulse: CCR4 = 5, 1.6 % */
+#define TEST_PULSE_US       10u             /* its busy loop of 10 x 19 counts, about 1000 cycles at 96 MHz */
+
+static uint8_t source;
+static volatile uint8_t phase;              /* enum heater_phase; HEATER_BURST -> HEATER_RMEAS in SysTick */
+static volatile uint32_t ontime_ms;         /* what is left of the burst */
+static volatile uint32_t clock_ms;          /* counted in heater_tick_1ms, for the waits of the idle measurement */
+static uint8_t toggle_ms;
+static bool toggle_high;
+
+static uint8_t duty_pct;
+static uint16_t compare;                    /* CCR4 of a burst, 0x20000880 */
+static uint16_t resistance;                 /* 0.01 ohm, 0x2000087E */
+
+static uint16_t vin_peak_mv;                /* 0x20000840: the highest VIN sampled since boot, it only grows */
+static bool vin_sampling;                   /* 0x2000098E */
+static uint8_t vin_samples;
+static uint32_t vin_sample_ms;
+
+static uint8_t rmeas_state;                 /* 0x20000876 */
+static uint32_t rmeas_ms;
+static uint16_t rmeas_v1;
+
+/* ---- Power input -------------------------------------------------------------------------------------------- */
+
+/* pwr_select_input: DC above USB closes PC6, USB above DC closes PC7, equal codes neither. */
+static void select_input(void)
+{
+    uint16_t dc = adc_read(ADC_CH_PC3);
+    uint16_t usb = adc_read(ADC_CH_PA2);
+
+    /* Both lines low before they become outputs: the two switches are never closed together, not even for an instant. */
+    gpio_clear(GPIOC, PIN_SWITCH_DC);
+    gpio_clear(GPIOC, PIN_SWITCH_USB);
+    gpio_cfg(GPIOC, PIN_SWITCH_DC, GPIO_OUT_PP);
+    gpio_cfg(GPIOC, PIN_SWITCH_USB, GPIO_OUT_PP);
+    if (dc > usb) {
+        gpio_set(GPIOC, PIN_SWITCH_DC);
+        source = SOURCE_DC;
+    } else if (usb > dc) {
+        gpio_set(GPIOC, PIN_SWITCH_USB);
+        source = SOURCE_USB;
+    } else {
+        source = SOURCE_NONE;
+    }
+    log_printf("power: PC3 %u PA2 %u: %s, PC6 %lu PC7 %lu\n", dc, usb,
+               source == SOURCE_DC ? "DC" : source == SOURCE_USB ? "USB-C" : "none",
+               (GPIOC->OUTDR >> PIN_SWITCH_DC) & 1u, (GPIOC->OUTDR >> PIN_SWITCH_USB) & 1u);
+}
+
+unsigned heater_source(void)
+{
+    return source;
+}
+
+uint32_t heater_vin_mv(void)
+{
+    return (uint32_t)adc_read(source == SOURCE_DC ? ADC_CH_PC3 : ADC_CH_PA2) * VIN_SCALE >> 16;
+}
+
+/*
+ * heater_calc_duty_limit for a plate from DC, with the input at vref_mv:
+ *   I_lim = P_lim * 100000 / Vref                  0.01 A
+ *   I1 = I_lim * 1.0418 + 13.4                     plate_current_from_power, truncated
+ *   duty = I1 * 100 / (Vref * 10 / R)              percent, at most 96
+ * and 20 % while no resistance is known. 1.0418 and 13.4 are the stock's floats; the integer form gives the same I1
+ * for every I_lim up to 7310, that is for any Vref from 1232 mV on. A division by zero gives 0, as UDIV does in the
+ * stock.
+ */
+static void set_duty_limit(uint32_t vref_mv)
+{
+    uint32_t pct = DUTY_NO_R_PCT;
+
+    if (resistance != 0) {
+        uint32_t i_lim = (vref_mv != 0 ? DC_POWER_W * 100000u / vref_mv : 0u) & 0xFFFFu;
+        uint32_t i1 = (uint16_t)((i_lim * 10418u + 134000u) / 10000u);
+        uint32_t i_full = vref_mv * 10u / resistance & 0xFFFFu;
+
+        pct = (uint16_t)(i_full != 0 ? i1 * 100u / i_full : 0u);
+    }
+    if (pct > DUTY_MAX_PCT) {
+        pct = DUTY_MAX_PCT;
+    }
+    duty_pct = (uint8_t)pct;
+    compare = (uint16_t)(pct * PWM_PERIOD / 100u);
+}
+
+void heater_begin(uint32_t vin_mv)
+{
+    set_duty_limit(vin_mv);
+    heater_request_vin_sampling();
+}
+
+void heater_request_vin_sampling(void)
+{
+    vin_sampling = true;
+    vin_samples = 0;
+    vin_sample_ms = 0;
+}
+
+/*
+ * plate_vin_sampling: the peak of 5 samples goes into the peak since boot, and the duty is set from that peak plus
+ * 0.5 % (pwr_update_duty_limit; the PD voltage it also takes into account is none here). Vref = peak * 1005 / 1000:
+ * the stock's double product peak * 1.005 truncates to 1 mV less when the peak is a multiple of 200 mV (312 of the
+ * 327 such peaks from 200 to 65400 mV).
+ */
+void heater_vin_sampling(uint32_t now_ms)
+{
+    if (!vin_sampling || (vin_sample_ms != 0 && now_ms <= vin_sample_ms + VIN_SAMPLE_MS)) {
+        return;
+    }
+    if (vin_samples < VIN_SAMPLES) {
+        uint32_t vin = heater_vin_mv();
+
+        vin_samples++;
+        if (vin > vin_peak_mv) {
+            vin_peak_mv = (uint16_t)vin;
+        }
+        vin_sample_ms = now_ms;
+    } else {
+        vin_sample_ms = 0;
+        vin_samples = 0;
+        vin_sampling = false;
+        set_duty_limit((uint32_t)vin_peak_mv * 1005u / 1000u);
+    }
+}
+
+/* ---- Heater ------------------------------------------------------------------------------------------------- */
+
+static void pwm_on(void)
+{
+    gpio_cfg(GPIOB, PIN_PWM, GPIO_AF_PP);
+    TIM3->CH4CVR = compare;
+}
+
+static void pwm_off(void)
+{
+    TIM3->CH4CVR = 0;
+    gpio_clear(GPIOB, PIN_PWM);
+    gpio_cfg(GPIOB, PIN_PWM, GPIO_OUT_PP);
+}
+
+void heater_init(void)
+{
+    RCC->APB2PCENR |= RCC_IOPBEN | RCC_IOPCEN | RCC_IOPDEN;
+    RCC->APB1PCENR |= RCC_TIM3EN;
+
+    select_input();
+
+    gpio_clear(GPIOD, PIN_TOGGLE);
+    gpio_cfg(GPIOD, PIN_TOGGLE, GPIO_OUT_PP);
+    gpio_clear(GPIOB, PIN_ENABLE);
+    gpio_cfg(GPIOB, PIN_ENABLE, GPIO_OUT_PP);
+    gpio_clear(GPIOB, PIN_PWM);
+    gpio_cfg(GPIOB, PIN_PWM, GPIO_OUT_PP);
+
+    /* TIM3 from reset: counting up, PWM mode 1 on channel 4, active high, compare and period preloaded. */
+    RCC->APB1PRSTR |= RCC_TIM3RST;
+    RCC->APB1PRSTR &= ~RCC_TIM3RST;
+    TIM3->PSC = PWM_PSC;
+    TIM3->ATRLR = PWM_PERIOD - 1u;
+    TIM3->CH4CVR = 0;
+    TIM3->CHCTLR2 = TIM_OC4M_2 | TIM_OC4M_1 | TIM_OC4PE;
+    TIM3->CCER = TIM_CC4E;
+    TIM3->SWEVGR = TIM_UG;
+    TIM3->CTLR1 = TIM_ARPE | TIM_CEN;
+}
+
+void heater_tick_1ms(void)
+{
+    clock_ms++;
+    if (phase == HEATER_BURST) {
+        if (ontime_ms == 0) {
+            pwm_off();
+            phase = HEATER_RMEAS;
+        } else {
+            ontime_ms--;
+        }
+    }
+    if (++toggle_ms >= TOGGLE_MS) {
+        toggle_ms = 0;
+        if (toggle_high) {
+            gpio_set(GPIOD, PIN_TOGGLE);
+        } else {
+            gpio_clear(GPIOD, PIN_TOGGLE);
+        }
+        toggle_high = !toggle_high;
+    }
+}
+
+/* heater_off 0x0801731C: PB13 first, then the PWM. */
+void heater_off(void)
+{
+    phase = HEATER_IDLE;
+    ontime_ms = 0;
+    gpio_clear(GPIOB, PIN_ENABLE);
+    pwm_off();
+    rmeas_state = 0;
+}
+
+/* plate_control_tick 0x0801C620, phase 0 with a burst to give. */
+void heater_burst(uint32_t ms)
+{
+    rmeas_state = 0;
+    ontime_ms = ms;
+    pwm_on();
+    gpio_set(GPIOB, PIN_ENABLE);
+    phase = HEATER_BURST;
+}
+
+void heater_cut(void)
+{
+    ontime_ms = 0;
+}
+
+enum heater_phase heater_phase(void)
+{
+    return (enum heater_phase)phase;
+}
+
+/*
+ * The resistance of both measurements, V1 the mean of 5 codes of PB0 with PB13 high, V2 with PB13 low:
+ * R = (V2 - V1 + 8) * 100 / 771 in 0.01 ohm, or V2 * 100 / 771 when V1 is 100 or more. Valid is 2.00-10.00 ohm, as
+ * plate_rmeas keeps it, anything else 0. The stock adds the previous V1 into the new one before dividing by 5; here V1
+ * is the plain mean.
+ */
+static uint16_t resistance_of(int32_t v1, int32_t v2)
+{
+    int32_t r = v1 < (int32_t)V1_OFFSET_MAX ? (v2 - v1 + 8) * 100 / 771 : v2 * 100 / 771;
+
+    return r >= (int32_t)R_MIN_COHM && r <= (int32_t)R_MAX_COHM ? (uint16_t)r : 0u;
+}
+
+/* At least ms milliseconds, serving the USB work in the meantime. */
+static void wait_ms(uint32_t ms)
+{
+    uint32_t t0 = clock_ms;
+
+    while (clock_ms - t0 < ms) {
+        board_idle();
+    }
+}
+
+/*
+ * plate_rmeas with heater_test_pulse: PB13 = 1, PB1 in its alternate function at CCR4 = 5 for about 10 us, PWM off;
+ * 30 ms later V1, PB13 = 0, 30 ms later V2. The stock steps through it every 200 ms; here it is the 30 ms of each
+ * wait, longer only by what board_idle() takes. From HEATER_IDLE only.
+ */
+uint16_t heater_rmeas_idle(void)
+{
+    uint16_t v1;
+
+    gpio_set(GPIOB, PIN_ENABLE);
+    gpio_cfg(GPIOB, PIN_PWM, GPIO_AF_PP);
+    TIM3->CH4CVR = TEST_PULSE_COMPARE;
+    gpio_set(GPIOB, PIN_ENABLE);
+    delay_us(TEST_PULSE_US);
+    pwm_off();
+
+    wait_ms(RMEAS_WAIT_MS);
+    v1 = adc_read_avg5(ADC_CH_PB0);
+    gpio_clear(GPIOB, PIN_ENABLE);
+    wait_ms(RMEAS_WAIT_MS);
+    resistance = resistance_of(v1, adc_read_avg5(ADC_CH_PB0));
+    log_printf("heat: R in idle %u.%02u ohm (V1 %u)\n", resistance / 100u, resistance % 100u, v1);
+    return resistance;
+}
+
+/* plate_rmeas_after_pulse: PB13 still high, 30 ms later V1; PB13 low, 30 ms later V2. */
+bool heater_rmeas_step(uint32_t now_ms)
+{
+    if (rmeas_state == 0) {
+        rmeas_ms = now_ms;
+        rmeas_state = 1;
+        return false;
+    }
+    if (now_ms - rmeas_ms < RMEAS_WAIT_MS) {
+        return false;
+    }
+    if (rmeas_state == 1) {
+        rmeas_v1 = adc_read_avg5(ADC_CH_PB0);
+        gpio_clear(GPIOB, PIN_ENABLE);
+        rmeas_ms = now_ms;
+        rmeas_state = 2;
+        return false;
+    }
+
+    resistance = resistance_of(rmeas_v1, adc_read_avg5(ADC_CH_PB0));
+    rmeas_state = 0;
+    phase = HEATER_IDLE;
+    return true;
+}
+
+uint16_t heater_resistance(void)
+{
+    return resistance;
+}
+
+uint8_t heater_duty_pct(void)
+{
+    return duty_pct;
+}
