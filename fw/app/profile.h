@@ -11,6 +11,8 @@
  *                                     go on; passes at once on a cold plate
  *   M200 S<0..100>                  fan speed in percent, a zero-time step
  *   K150                              a beep, a zero-time step; words without digits may follow
+ *   M150 R<0..255> G<0..255> B<0..255>
+ *                                     LED colour, a zero-time step; a letter left out is 0
  *   P150 D<T> | P<percent>            tolerance, parsed and stored
  *   P106 S<T>                         temperature ceiling of the profile, parsed and stored
  * Any other command is skipped, as Ukuetis does; a command above that fails its checks rejects the whole file.
@@ -37,6 +39,7 @@ enum profile_step_kind {
     PROFILE_WAIT,                       /* target_dc: the temperature to wait for; not driven by time */
     PROFILE_FAN,                        /* arg: percent; takes no time, has no target_dc */
     PROFILE_BEEP,                       /* takes no time, has no target_dc */
+    PROFILE_LED,                        /* arg: R << 16 | G << 8 | B; takes no time, has no target_dc */
 };
 
 struct profile_step {
@@ -63,6 +66,7 @@ struct profile_run {
     uint8_t idx;                        /* current step; n_steps when over */
     bool begun;                         /* the current step has started */
     uint8_t fan_pct;                    /* fan speed commanded now; 0 at the start and after the end */
+    uint8_t led[3];                     /* LED colour R, G, B commanded now; off at the start and after the end */
     uint8_t beeps;                      /* beeps requested during the last profile_tick() */
 };
 
@@ -90,10 +94,10 @@ uint16_t profile_start(struct profile_run *run, const struct profile *p,
 /*
  * Store the setpoint (0.1 C) for now_ms, or PROFILE_SETPOINT_OFF once over or while a K201 wait
  * lasts (the state is then PROFILE_RUNNING). measured_dc is the plate temperature now; the step
- * after a wait starts from it, at the tick the wait passes. Steps up to now_ms run in order, fan
- * and beep steps included: afterwards run->fan_pct is the fan to apply and run->beeps the number
- * of beeps to sound. Hardware is not touched here. now_ms must not be earlier than the now_ms given
- * to profile_start.
+ * after a wait starts from it, at the tick the wait passes. Steps up to now_ms run in order, fan,
+ * beep and LED steps included: afterwards run->fan_pct is the fan to apply, run->led the LED
+ * colour and run->beeps the number of beeps to sound. Hardware is not touched here. now_ms must
+ * not be earlier than the now_ms given to profile_start.
  */
 enum profile_state profile_tick(struct profile_run *run, uint32_t now_ms, int16_t measured_dc, int16_t *setpoint_dc);
 

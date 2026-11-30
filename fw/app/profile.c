@@ -35,7 +35,7 @@ struct cmd {
     bool split;                         /* a UTF-8 separator cut a number in two */
 };
 
-/* True for the steps that carry a target_dc to check against the limits; fan and beep carry none. */
+/* True for the steps that carry a target_dc to check against the limits; fan, beep and LED carry none. */
 static bool has_target(uint8_t kind)
 {
     return kind <= PROFILE_WAIT;
@@ -443,6 +443,27 @@ static const char *convert_m200(const struct cmd *c, struct profile *p, uint16_t
     return add_step(p, PROFILE_FAN, line, 0, (uint32_t)(s / 1000));
 }
 
+static const char *convert_m150(const struct cmd *c, struct profile *p, uint16_t line)
+{
+    int32_t v[3] = {0, 0, 0};            /* R, G, B */
+
+    if (c->malformed)
+        return "malformed number";
+    if (!args_only(c, "RGB"))
+        return "M150 takes only R, G and B";
+    for (unsigned i = 0; i < 3; i++) {
+        char letter = "RGB"[i];
+        unsigned n = arg_get(c, letter, &v[i]);
+
+        if (n > 1)
+            return "repeated argument";
+        if (v[i] < 0 || v[i] > 255000 || v[i] % 1000 != 0)
+            return "colour must be a whole number from 0 to 255";
+    }
+    return add_step(p, PROFILE_LED, line, 0,
+                    (uint32_t)(v[0] / 1000) << 16 | (uint32_t)(v[1] / 1000) << 8 | (uint32_t)(v[2] / 1000));
+}
+
 static const char *convert_k150(const struct cmd *c, struct profile *p, uint16_t line)
 {
     if (c->n_args != 0 || c->malformed || c->overflow)
@@ -522,7 +543,7 @@ static const char *convert(const struct cmd *c, struct profile *p, uint16_t line
     bool k = (c->letter == 'K');
     bool pc = (c->letter == 'P');
     bool numeric = (k && (c->number == 203 || c->number == 107 || c->number == 201)) || (pc && (c->number == 106 || c->number == 150)) ||
-                   (c->letter == 'M' && c->number == 200);
+                   (c->letter == 'M' && (c->number == 200 || c->number == 150));
 
     if (numeric && c->overflow)
         return "too many arguments";
@@ -536,6 +557,8 @@ static const char *convert(const struct cmd *c, struct profile *p, uint16_t line
         return convert_k150(c, p, line);
     if (c->letter == 'M' && c->number == 200)
         return convert_m200(c, p, line);
+    if (c->letter == 'M' && c->number == 150)
+        return convert_m150(c, p, line);
     if (pc && c->number == 1)
         return convert_p001(c, p);
     if (pc && c->number == 106)
@@ -630,7 +653,7 @@ static uint64_t step_duration_ms(const struct profile_step *s, int16_t from_dc)
     }
 }
 
-/* Begin step run->idx, which starts at run->t0_ms from run->from_dc; fan and beep take effect here. */
+/* Begin step run->idx, which starts at run->t0_ms from run->from_dc; fan, beep and LED take effect here. */
 static void begin_step(struct profile_run *run)
 {
     const struct profile_step *s = &run->prof->step[run->idx];
@@ -657,9 +680,15 @@ static void begin_step(struct profile_run *run)
         run->fan_pct = (uint8_t)s->arg;
         log_printf("fan %u %%\n", (unsigned)s->arg);
         break;
-    default:
+    case PROFILE_BEEP:
         run->beeps++;
         log_printf("beep\n");
+        break;
+    case PROFILE_LED:
+        run->led[0] = (uint8_t)(s->arg >> 16);
+        run->led[1] = (uint8_t)(s->arg >> 8);
+        run->led[2] = (uint8_t)s->arg;
+        log_printf("led %u %u %u\n", (unsigned)run->led[0], (unsigned)run->led[1], (unsigned)run->led[2]);
         break;
     }
 }
@@ -699,6 +728,7 @@ uint16_t profile_start(struct profile_run *run, const struct profile *p,
     run->from_dc = start_dc;
     run->begun = false;
     run->fan_pct = 0;
+    run->led[0] = run->led[1] = run->led[2] = 0;
     run->beeps = 0;
     return 0;
 }
@@ -709,7 +739,7 @@ enum profile_state profile_tick(struct profile_run *run, uint32_t now_ms, int16_
 
     run->beeps = 0;
     /* A late tick may span several steps; each one starts where the previous one ended, so the
-     * delay does not accumulate. Fan and beep steps last no time and are passed in the same tick. */
+     * delay does not accumulate. Fan, beep and LED steps last no time and are passed in the same tick. */
     while (run->idx < p->n_steps) {
         const struct profile_step *s = &p->step[run->idx];
 
@@ -746,6 +776,7 @@ enum profile_state profile_tick(struct profile_run *run, uint32_t now_ms, int16_
         run->begun = false;
         if (run->idx == p->n_steps) {
             run->fan_pct = 0;
+            run->led[0] = run->led[1] = run->led[2] = 0;
             log_printf("profile \"%s\" finished\n", p->name);
         }
     }
