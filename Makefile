@@ -55,12 +55,13 @@ FORCE:
 
 .DEFAULT_GOAL := help
 
-.PHONY: help loader app fonts miniware install stock bench-env flash info log log-follow fault press dump clean FORCE
+.PHONY: help loader app fonts screens miniware install stock bench-env flash info log log-follow fault press dump clean FORCE
 
 help:
 	@echo "make loader     build $(LOADER_HEX): the loader (flash 0x08010000-0x08011FFF), in the form of the stock Miniware hex"
 	@echo "make app        build $(APP_HEX): the application (flash 0x08012000-0x08052FFF)"
 	@echo "make fonts      regenerate fw/app/fonts.c and fonts.h from vendor/fonts/"
+	@echo "make screens    draw the screens with the firmware's own drawing code into $(BUILD)/screens/*.png"
 	@echo "make miniware   download the stock Miniware firmware into vendor/miniware/ (make stock fetches the V3.02 zip itself)"
 	@echo "make clean      remove build output"
 	@echo "BENCH_HOST=user@host runs the targets below on that host over ssh; empty (default): on this computer. Put it in local.mk"
@@ -80,9 +81,22 @@ loader: $(LOADER_HEX)
 app: $(APP_HEX)
 	@$(SIZE) $(BUILD)/app/mhp50_app.elf
 
-# The screen font: generated C, committed, so the build needs no font tools.
+# The screen fonts: generated C, committed, so the build needs no font tools.
 fonts:
 	python3 tools/mkfont.py
+
+# The screens on this computer: fw/app/lcd.c built for the host against the stub panel of tools/screens/, which
+# paints the ST7735 stream it writes into a picture of the panel. HOSTCC is the compiler of this computer, not CROSS.
+HOSTCC       ?= cc
+SCREENS_SRC  := tools/screens/screens.c fw/app/lcd.c fw/app/fonts.c
+SCREENS_DIR  := $(BUILD)/screens
+
+screens: $(SCREENS_SRC) tools/screens/ch32f20x.h tools/screens/png.py
+	mkdir -p $(SCREENS_DIR)
+	$(HOSTCC) -std=c11 -Wall -Wextra -O1 -Itools/screens -Ifw/common -Ifw/app \
+	    $(SCREENS_SRC) -o $(SCREENS_DIR)/screens
+	$(SCREENS_DIR)/screens $(SCREENS_DIR)
+	python3 tools/screens/png.py $(SCREENS_DIR)
 
 # Every image builds its own object files from its own directory and fw/common.
 define image_rules

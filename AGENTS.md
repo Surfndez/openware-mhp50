@@ -47,8 +47,10 @@
   загрузчик его переименовал; `tools/mkhex.py` — HEX от objcopy в форму родного файла (записи по 16 байт в выровненных
   строках, типы 04 и 05, CRLF)
 - `vendor/fatfs/` — FatFs R0.16 (ChaN, своя открытая лицензия, `LICENSE.txt`) без изменений, в git
-- `vendor/fonts/` — Terminus `ter-u12b.bdf` (SIL OFL, `Terminus-OFL.TXT`), из него `tools/mkfont.py` делает
-  `fw/app/fonts.c`
+- `vendor/fonts/` — Terminus `ter-u12b.bdf` и `ter-u32b.bdf` (SIL OFL, `Terminus-OFL.TXT`), из них `tools/mkfont.py`
+  делает `fw/app/fonts.c`: шрифт экрана 6 × 12 и крупный 16 × 32 на 13 знаков (цифры, минус, точка, пробел)
+- `tools/screens/` — рисовалка прошивки (`fw/app/lcd.c`), собранная под этот компьютер против заглушки панели:
+  `make screens` кладёт в `build/screens/` PNG того, что плитка вытолкнула бы в экран, в натуральную величину и в 4×
 - `vendor/wch/` — три заголовка EVT WCH для CH32F20x без изменений (`-DCH32F20x_D8W`); `make` скачивает их с
   github.com/openwch/ch32f20x на зафиксированном коммите, в git не входят
 - `vendor/miniware/` — родные прошивки Miniware в том виде, в каком скачаны (`make miniware`, с форума); `dump/` —

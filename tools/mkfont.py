@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Generate fw/app/fonts.c and fw/app/fonts.h, the screen font, from the sources in vendor/fonts/.
+"""Generate fw/app/fonts.c and fw/app/fonts.h, the screen fonts, from the sources in vendor/fonts/.
 
   python3 tools/mkfont.py          (make fonts)
 
-The font is a pixel-drawn BDF font taken as it is. Every glyph of printable ASCII becomes a 1-bit bitmap cropped to
-its ink, with its offset from the pen and the baseline and its advance. The font's ascent and descent are the BDF
-FONT_ASCENT and FONT_DESCENT: a line of text is ascent + descent pixels high, its baseline ascent pixels down.
+Each font is a pixel-drawn BDF font taken as it is: the text font with every glyph of printable ASCII, the big font
+of the temperature with the digits only. A glyph becomes a 1-bit bitmap cropped to its ink, with its offset from the
+pen and the baseline and its advance. The font's ascent and descent are the BDF FONT_ASCENT and FONT_DESCENT: a line
+of text is ascent + descent pixels high, its baseline ascent pixels down.
 """
 
 import os
@@ -17,12 +18,16 @@ OUT_C = os.path.join(ROOT, 'fw', 'app', 'fonts.c')
 OUT_H = os.path.join(ROOT, 'fw', 'app', 'fonts.h')
 
 ASCII = ''.join(chr(c) for c in range(0x20, 0x7F))
+# The big font carries only what the big number of the screen is made of (docs/UI.md 2): no letters, no punctuation
+# besides the minus and the dot.
+DIGITS = '0123456789-. '
 
 TER = 'SIL OFL 1.1, vendor/fonts/Terminus-OFL.TXT'
 
 # name, file, character set, source and licence for the header comment
 FONTS = [
     ('ter12b', 'ter-u12b.bdf', ASCII, 'Terminus Bold 6x12', TER),
+    ('ter32b', 'ter-u32b.bdf', DIGITS, 'Terminus Bold 16x32', TER),
 ]
 
 
@@ -138,7 +143,7 @@ def main():
     with open(OUT_H, 'w') as f:
         f.write(header + '''
 /*
- * The screen font: 1-bit glyphs of printable ASCII cropped to their ink. A glyph's bitmap is its w x h box row by
+ * The screen fonts: 1-bit glyphs cropped to their ink. A glyph's bitmap is its w x h box row by
  * row, the first pixel in bit 0 of its first byte; its top left pixel is xoff right of the pen and its bottom row yoff
  * above the baseline (the BDF convention). A line of text is ascent + descent pixels high.
  */

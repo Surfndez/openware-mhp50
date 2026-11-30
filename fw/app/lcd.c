@@ -1,10 +1,10 @@
 /*
  * ST7735 display, 160 x 80, on SPI1 next to the W25Q64 (spi.c): CS PA4, D/C PD5, RES PD6, backlight TIM1_CH1 on
  * PA8. The stock application leaves all of it to the Miniware bootloader (docs/mhp50.md 1.5); this does it all as the
- * bootloader does (docs/mhp50.md 1.7). A line of text goes out one row of pixels at a time, each row its own transfer
- * that ends with CS high, and board_idle() runs between the rows (in the application it does the USB work on the
- * W25Q64): a USB request that needs the W25Q64 does not wait out the whole line, and never meets a display transfer
- * half done.
+ * bootloader does (docs/mhp50.md 1.7). Drawing writes one rectangle of the screen at a time, in bands of whole rows
+ * put together in band[]; each band is one ST7735 window and one transfer that ends with CS high, and board_idle()
+ * runs between the bands (in the application it does the USB work on the W25Q64): a USB request that needs the
+ * W25Q64 waits for a band and never meets a display transfer half done.
  */
 
 #include <stdbool.h>
@@ -248,9 +248,20 @@ unsigned lcd_panel_rev(void)
     return panel_rev;
 }
 
+/*
+ * The glyph of a character, or 0. A font's glyphs are in the order of its character set (tools/mkfont.py), so for
+ * the text font, whose set is a run of ASCII, the character's distance from the first glyph is the answer at once;
+ * the search behind it is for the big font, whose set is not a run. Text costs a lookup a character a row of
+ * pixels, which is why the first line is worth having.
+ */
 static const struct font_glyph *glyph(const struct font *font, char c)
 {
-    for (unsigned i = 0; i < font->count; i++) {
+    unsigned i = (unsigned)(c - font->glyphs[0].ch);
+
+    if (i < font->count && font->glyphs[i].ch == c) {
+        return &font->glyphs[i];
+    }
+    for (i = 0; i < font->count; i++) {
         if (font->glyphs[i].ch == c) {
             return &font->glyphs[i];
         }
@@ -258,17 +269,140 @@ static const struct font_glyph *glyph(const struct font *font, char c)
     return 0;
 }
 
-/* Each row of pixels is put together in row[] from the glyphs that cross it, sent, and followed by a USB poll. */
-void lcd_text_line(unsigned y, const struct font *font, const char *s, uint16_t fg, uint16_t bg)
+/*
+ * One band of a rectangle being drawn: as many whole rows of it as fit, 1 KB of them, which is about half a
+ * millisecond of SPI1 at 24 MHz. Wider bands would save window commands (11 bytes each) and make the display hold
+ * SPI1 longer; this is not reentrant, and nothing draws from an interrupt.
+ */
+#define BAND_PIXELS         512u
+
+static uint16_t band[BAND_PIXELS];
+
+/* Rows of a rectangle w wide that fit in band[]; w is never wider than the screen, so at least one row does. */
+static unsigned band_rows(unsigned w)
 {
-    unsigned height = font->ascent + font->descent;
-    uint16_t row[LCD_WIDTH];
+    unsigned rows = BAND_PIXELS / w;
 
-    for (unsigned r = 0; r < height; r++) {
-        int x = 0;
+    return rows != 0 ? rows : 1u;
+}
 
-        for (unsigned i = 0; i < LCD_WIDTH; i++) {
-            row[i] = bg;
+/* The first n * w pixels of band[] into the n rows from y of the rectangle at x, w wide; then a USB poll. */
+static void band_out(unsigned x, unsigned y, unsigned w, unsigned n)
+{
+    unsigned count = n * w;
+
+    lcd_window(x, y, x + w - 1u, y + n - 1u);
+    for (unsigned i = 0; i < count; i++) {
+        lcd_pixel(band[i]);
+    }
+    lcd_end();
+    board_idle();
+}
+
+/* The rectangle cut down to what is on the screen; false when nothing of it is. */
+static bool clip(unsigned *x, unsigned *y, unsigned *w, unsigned *h)
+{
+    if (*x >= LCD_WIDTH || *y >= LCD_HEIGHT) {
+        return false;
+    }
+    if (*w > LCD_WIDTH - *x) {
+        *w = LCD_WIDTH - *x;
+    }
+    if (*h > LCD_HEIGHT - *y) {
+        *h = LCD_HEIGHT - *y;
+    }
+    return *w != 0 && *h != 0;
+}
+
+void lcd_fill(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
+{
+    unsigned per, count;
+
+    if (!clip(&x, &y, &w, &h)) {
+        return;
+    }
+    per = band_rows(w);
+    count = per * w;
+    for (unsigned i = 0; i < count; i++) {
+        band[i] = color;
+    }
+    for (unsigned r = 0; r < h; r += per) {
+        band_out(x, y + r, w, h - r < per ? h - r : per);
+    }
+}
+
+/*
+ * Row r of a box w wide holding the text: bg wherever no glyph reaches, so a box taller than the font's line is
+ * cleared below the text, and a glyph crossing the right edge is cut there.
+ */
+static void text_row(uint16_t *row, unsigned w, const struct font *font, const char *s, unsigned r,
+                     uint16_t fg, uint16_t bg)
+{
+    int x = 0;
+
+    for (unsigned i = 0; i < w; i++) {
+        row[i] = bg;
+    }
+    for (const char *p = s; *p != '\0'; p++) {
+        const struct font_glyph *g = glyph(font, *p);
+
+        if (g == 0) {
+            continue;
+        }
+        int j = (int)r - (font->ascent - g->yoff - g->h);   /* the glyph's own row */
+
+        if (j >= 0 && j < g->h) {
+            const uint8_t *bits = font->bitmap + g->offset;
+            unsigned n = (unsigned)j * g->w;
+
+            for (int i = 0; i < g->w; i++, n++) {
+                int px = x + g->xoff + i;
+
+                if ((bits[n >> 3] & (1u << (n & 7u))) && px >= 0 && px < (int)w) {
+                    row[px] = fg;
+                }
+            }
+        }
+        x += g->adv;
+    }
+}
+
+void lcd_text_at(unsigned x, unsigned y, unsigned w, unsigned h, const struct font *font, const char *s,
+                 uint16_t fg, uint16_t bg)
+{
+    unsigned per;
+
+    if (!clip(&x, &y, &w, &h)) {
+        return;
+    }
+    per = band_rows(w);
+    for (unsigned r = 0; r < h; r += per) {
+        unsigned n = h - r < per ? h - r : per;
+
+        for (unsigned i = 0; i < n; i++) {
+            text_row(band + i * w, w, font, s, r + i, fg, bg);
+        }
+        band_out(x, y + r, w, n);
+    }
+}
+
+void lcd_text_rot90(unsigned x, unsigned y, unsigned w, unsigned h, const struct font *font, const char *s,
+                    uint16_t fg, uint16_t bg)
+{
+    int height = font->ascent + font->descent;
+    unsigned per;
+
+    if (!clip(&x, &y, &w, &h)) {
+        return;
+    }
+    per = band_rows(w);
+    for (unsigned r = 0; r < h; r += per) {
+        unsigned n = h - r < per ? h - r : per;
+        unsigned count = n * w;
+        int pen = 0;                                        /* down the rectangle, the pen of the unturned text */
+
+        for (unsigned i = 0; i < count; i++) {
+            band[i] = bg;
         }
         for (const char *p = s; *p != '\0'; p++) {
             const struct font_glyph *g = glyph(font, *p);
@@ -276,27 +410,78 @@ void lcd_text_line(unsigned y, const struct font *font, const char *s, uint16_t 
             if (g == 0) {
                 continue;
             }
-            int j = (int)r - (font->ascent - g->yoff - g->h);   /* the glyph's own row */
 
-            if (j >= 0 && j < g->h) {
-                const uint8_t *bits = font->bitmap + g->offset;
-                unsigned n = (unsigned)j * g->w;
+            const uint8_t *bits = font->bitmap + g->offset;
+            int top = font->ascent - g->yoff - g->h;        /* the glyph's first row in the line of text */
+            unsigned bit = 0;
 
-                for (int i = 0; i < g->w; i++, n++) {
-                    int px = x + g->xoff + i;
+            for (int j = 0; j < g->h; j++) {
+                int col = height - 1 - (top + j);           /* turned clockwise: that row is this column */
 
-                    if ((bits[n >> 3] & (1u << (n & 7u))) && px >= 0 && px < LCD_WIDTH) {
-                        row[px] = fg;
+                for (int i = 0; i < g->w; i++, bit++) {
+                    int row = pen + g->xoff + i - (int)r;   /* and that column is this row, in this band */
+
+                    if ((bits[bit >> 3] & (1u << (bit & 7u))) &&
+                        col >= 0 && col < (int)w && row >= 0 && row < (int)n) {
+                        band[(unsigned)row * w + (unsigned)col] = fg;
                     }
                 }
             }
-            x += g->adv;
+            pen += g->adv;
         }
-        lcd_window(0, y + r, LCD_WIDTH - 1u, y + r);
-        for (unsigned i = 0; i < LCD_WIDTH; i++) {
-            lcd_pixel(row[i]);
-        }
-        lcd_end();
-        board_idle();
+        band_out(x, y + r, w, n);
     }
+}
+
+void lcd_hline(unsigned x0, unsigned x1, unsigned y, uint16_t color, bool dotted)
+{
+    if (x1 < x0) {
+        unsigned t = x0;
+
+        x0 = x1;
+        x1 = t;
+    }
+    if (!dotted) {
+        lcd_fill(x0, y, x1 - x0 + 1u, 1u, color);
+        return;
+    }
+    for (unsigned x = x0; x <= x1; x++) {
+        if (((x + y) & 1u) == 0u) {
+            lcd_fill(x, y, 1u, 1u, color);
+        }
+    }
+}
+
+void lcd_vline(unsigned x, unsigned y0, unsigned y1, uint16_t color, bool dotted)
+{
+    if (y1 < y0) {
+        unsigned t = y0;
+
+        y0 = y1;
+        y1 = t;
+    }
+    if (!dotted) {
+        lcd_fill(x, y0, 1u, y1 - y0 + 1u, color);
+        return;
+    }
+    for (unsigned y = y0; y <= y1; y++) {
+        if (((x + y) & 1u) == 0u) {
+            lcd_fill(x, y, 1u, 1u, color);
+        }
+    }
+}
+
+void lcd_icon(unsigned x, unsigned y, bool hold, uint16_t fg, uint16_t bg)
+{
+    lcd_fill(x, y, LCD_ICON_BOX, LCD_ICON_BOX, bg);
+    if (hold) {
+        lcd_fill(x + 2u, y, 8u, LCD_ICON_BOX, fg);
+    } else {
+        lcd_fill(x + 2u, y + 4u, 8u, 4u, fg);
+    }
+}
+
+void lcd_text_line(unsigned y, const struct font *font, const char *s, uint16_t fg, uint16_t bg)
+{
+    lcd_text_at(0, y, LCD_WIDTH, (unsigned)(font->ascent + font->descent), font, s, fg, bg);
 }
