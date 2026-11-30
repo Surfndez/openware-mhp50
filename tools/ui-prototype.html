@@ -73,7 +73,7 @@ const DISK = location.hash === "#empty" ? [] : PROGRAMS;
 /* ---------- state ---------- */
 const S = {
   T: AMBIENT, sp: 0, plate: "plate", power: "dc", speed: 1,
-  screen: "manual", spPlate: 100, spIron: 300,
+  screen: "list", spPlate: 100, spIron: 300,   // the list is home: that is where the plate wakes up
   sel: 0,            // selected list row: 0 = manual heating, 1.. = DISK[sel-1]
   view: 0,           // first visible row of a list
   heat: null,        // { kind:"manual"|"prog", t, T0, prog, R, chart }
