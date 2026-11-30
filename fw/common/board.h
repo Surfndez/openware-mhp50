@@ -9,6 +9,7 @@
 /* GPIO CFGLR/CFGHR nibble, MODE[1:0] in the low two bits and CNF[1:0] above them. */
 #define GPIO_ANALOG         0x0u
 #define GPIO_IN_FLOAT       0x4u
+#define GPIO_IN_PULL        0x8u            /* input with a pull resistor, the ODR bit picks the direction */
 #define GPIO_OUT_PP         0x3u            /* push-pull, 50 MHz */
 #define GPIO_OUT_OD         0x7u            /* open drain, 50 MHz */
 #define GPIO_AF_PP          0xBu            /* alternate function push-pull, 50 MHz */
