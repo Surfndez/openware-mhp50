@@ -328,7 +328,8 @@ function buttons() {
       const many = nRows() > 1;
       return {
         L: { tap: many ? act("up", () => listMove(-1)) : NONE,
-             hold: prog && prog.bad ? NONE : act("open", openRow) },
+             /* The label names what opens: the setpoint of manual heating, the steps of a program. */
+             hold: prog && prog.bad ? NONE : act(prog ? "steps" : "set", openRow) },
         R: { tap: many ? act("down", () => listMove(1)) : NONE, hold: startA(prog) } };
     }
     case "steps":
