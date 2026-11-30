@@ -1,7 +1,6 @@
 #include "spi.h"
 #include "board.h"
 
-#define PIN_DISPLAY_CS      4               /* PA4, held high so the display ignores the bus */
 #define PIN_SCK             5               /* PA5 */
 #define PIN_MISO            6               /* PA6 */
 #define PIN_MOSI            7               /* PA7 */
@@ -9,7 +8,7 @@
 
 #define W25Q_READ           0x03u
 
-static uint8_t spi1_xfer(uint8_t out)
+uint8_t spi1_xfer(uint8_t out)
 {
     while (!(SPI1->STATR & SPI_STATR_TXE)) {
     }
@@ -27,8 +26,8 @@ void spi1_init(void)
     RCC->APB2PRSTR |= RCC_SPI1RST;
     RCC->APB2PRSTR &= ~RCC_SPI1RST;
 
-    gpio_set(GPIOA, PIN_DISPLAY_CS);
-    gpio_cfg(GPIOA, PIN_DISPLAY_CS, GPIO_OUT_PP);
+    gpio_set(GPIOA, SPI1_DISPLAY_CS);
+    gpio_cfg(GPIOA, SPI1_DISPLAY_CS, GPIO_OUT_PP);
     gpio_set(GPIOB, PIN_FLASH_CS);
     gpio_cfg(GPIOB, PIN_FLASH_CS, GPIO_OUT_PP);
     gpio_cfg(GPIOA, PIN_SCK, GPIO_AF_PP);

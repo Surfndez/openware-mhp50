@@ -14,13 +14,18 @@
 - `fw/loader/` — свой загрузчик с 0x08010000 (8 КБ), ставится один раз через диск DFU Miniware; остаётся в себе по
   `noinit.boot_magic`, после сброса сторожем и без годного приложения, иначе прыгает в приложение; USB 1209:0003,
   запросы INFO, READ, ERASE, WRITE, RESET, CLEAR_FAULT; пишет только 0x08012000–0x08052FFF
-- `fw/app/` — приложение с 0x08012000: один писк, лог, запись падения в noinit и сброс в загрузчик, запросы
-  INFO, READ, RESET, SPI_READ (W25Q64), CLEAR_FAULT
-- Выводы, которые трогает прошивка: только PA4–PA7, PA11/PA12, PB8, PB14
+- `fw/app/` — приложение с 0x08012000: лог, запись падения в noinit и сброс в загрузчик, запросы INFO, READ, RESET,
+  SPI_READ (W25Q64), CLEAR_FAULT; экран ST7735 и подсветка (`lcd.c`), АЦП (`adc.c`), опознание модуля по 1-Wire PB12
+  (только чтение) или PA3 и температуры по формулам стока (`module.c`), шрифт (`fonts.c`, генерируется `make fonts`);
+  профили G-code и их прогон по времени (`profile.c`)
+- Выводы, которые трогает прошивка: PA2, PA3, PC3, PC5, PB0 (АЦП), PA4–PA7, PA8 (подсветка), PA11/PA12, PB12 (1-Wire,
+  только чтение), PB14, PD5, PD6 (зуммер PB8 — `beep()`, сейчас не вызывается); не трогает PB1, PB13, PD4 (нагрев), PC6/PC7, PC0–PC2, PA1
 - `tools/mhp50.py` — клиент (pyusb): `info`, `read`, `spi-read`, `dump`, `flash`, `reset [--loader]`, `log [-f]`,
   `fault [--clear]`; `tools/dfu.sh` — копирует HEX на диск `MHP50_DFU` и печатает, во что загрузчик его
   переименовал; `tools/mkhex.py` — HEX от objcopy в форму родного файла (записи по 16 байт в выровненных
   строках, типы 04 и 05, CRLF)
+- `vendor/fonts/` — Terminus `ter-u12b.bdf` (SIL OFL, `Terminus-OFL.TXT`), из него `tools/mkfont.py` делает
+  `fw/app/fonts.c`
 - `vendor/wch/` — три заголовка EVT WCH для CH32F20x без изменений (`-DCH32F20x_D8W`); `make` скачивает их с
   github.com/openwch/ch32f20x на зафиксированном коммите, в git не входят
 - `vendor/miniware/` — родные прошивки Miniware в том виде, в каком скачаны (`make miniware`, с форума); `dump/` —

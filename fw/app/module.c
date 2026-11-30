@@ -1,0 +1,396 @@
+/*
+ * The module in the socket and its temperatures, as the stock firmware V3.02 has them (docs/mhp50.md 5, 6):
+ *   - a plate answers on the 1-Wire line PB12; its EEPROM holds the subtype's name, encrypted with a key made of the
+ *     chip's ROM number (plate_eeprom_read 0x08016C58, plate_eeprom_key 0x0801AD50);
+ *   - with no answer, an adapter is told by the voltage on PA3 with PB12 driven high (module_detect_step 0x08016174,
+ *     its step 2; adapter_classify_id 0x0801D044);
+ *   - the plate temperature is the thermocouple on PC5 by the subtype's line plus the module NTC on PA3
+ *     (plate_tc_to_temp 0x0801B9AC, plate_ntc_temp 0x0801DD22, ntc_table_lookup 0x08013DDC), TempCalib 0.
+ * The EEPROM gets reset pulses, Read ROM, Skip ROM and Read Memory: nothing that writes it. The stock goes on to
+ * measure the heater resistance through PB13; that is left out.
+ *
+ * A detection takes tens of milliseconds, too long for the main loop's USB polling to wait: board_idle() runs between
+ * the 1-Wire bytes (in the application it polls USB), where the line idles high and its timing has no upper limit, and through the adapter's settling time.
+ */
+
+#include "module.h"
+#include "adc.h"
+#include "board.h"
+
+#define PIN_OW              12              /* PB12 */
+
+#define OW_READ_ROM         0x33u
+#define OW_SKIP_ROM         0xCCu
+#define OW_READ_MEMORY      0xF0u
+
+#define EEPROM_NAME_WORDS   10u             /* the name: 10 halfwords from address 0, then its CRC in two halfwords */
+#define EEPROM_READ_LEN     24u
+
+#define ADAPTER_SETTLE_MS   42u             /* module_lines_mode(4) waits 2 ms, step 2 another 40 */
+#define SETTLE_STEP_US      100u
+#define ADAPTER_READS       10u
+#define ADAPTER_MATCHES     3u              /* in a row: a class; misses in a row: none */
+#define ADAPTER_CODE_MAX    4000u           /* codes from it on are skipped */
+#define ADAPTER_WINDOW      48u             /* a window is [base, base + 48] */
+
+#define TC_OPEN_CODE        4000u           /* above it the stock reports 500.0 deg C */
+#define TC_OPEN_DC          5000
+#define PLATE_CALIB_K       1000            /* (2800 - TempCalib) * 1000 / 2800, plate_set_calib 0x0801CF00 */
+
+/* Module NTC on PA3 (0x0803D3D8 in the stock image): the code at T = i / 2 - 30 deg C, -30..125 deg C. */
+#define NTC_COUNT           311u
+
+static const uint16_t ntc_table[NTC_COUNT] = {
+    4015, 4012, 4010, 4007, 4004, 4001, 3998, 3995, 3992, 3988, 3985, 3981, 3978, 3974,
+    3971, 3967, 3963, 3959, 3955, 3950, 3946, 3941, 3937, 3932, 3927, 3922, 3917, 3912,
+    3907, 3901, 3896, 3890, 3884, 3878, 3872, 3865, 3859, 3852, 3845, 3838, 3831, 3824,
+    3817, 3809, 3802, 3794, 3786, 3777, 3769, 3760, 3752, 3742, 3733, 3724, 3715, 3705,
+    3695, 3685, 3675, 3664, 3654, 3643, 3632, 3620, 3609, 3597, 3586, 3573, 3561, 3548,
+    3536, 3523, 3510, 3496, 3483, 3469, 3456, 3441, 3427, 3412, 3398, 3382, 3367, 3351,
+    3336, 3320, 3305, 3288, 3272, 3255, 3238, 3221, 3204, 3186, 3169, 3151, 3134, 3115,
+    3097, 3078, 3059, 3040, 3022, 3003, 2984, 2964, 2944, 2924, 2904, 2884, 2864, 2843,
+    2823, 2802, 2782, 2761, 2740, 2718, 2697, 2676, 2655, 2633, 2612, 2590, 2568, 2546,
+    2525, 2503, 2481, 2459, 2437, 2414, 2392, 2370, 2348, 2326, 2304, 2282, 2260, 2237,
+    2215, 2193, 2171, 2149, 2127, 2105, 2083, 2061, 2040, 2018, 1996, 1974, 1953, 1931,
+    1910, 1889, 1868, 1847, 1826, 1805, 1784, 1763, 1743, 1722, 1702, 1681, 1661, 1641,
+    1622, 1602, 1583, 1563, 1544, 1525, 1506, 1487, 1468, 1449, 1431, 1413, 1395, 1377,
+    1359, 1341, 1324, 1307, 1290, 1273, 1257, 1240, 1223, 1207, 1191, 1175, 1160, 1144,
+    1128, 1113, 1098, 1083, 1068, 1053, 1039, 1025, 1011,  997,  984,  970,  957,  943,
+     930,  917,  904,  891,  879,  867,  855,  843,  831,  819,  808,  796,  785,  774,
+     763,  752,  742,  731,  721,  711,  701,  691,  681,  671,  662,  652,  643,  634,
+     625,  616,  608,  599,  591,  582,  574,  566,  558,  550,  542,  534,  527,  519,
+     512,  505,  498,  491,  484,  477,  470,  463,  457,  450,  444,  438,  432,  426,
+     420,  414,  408,  402,  397,  391,  386,  380,  375,  370,  365,  360,  355,  350,
+     345,  340,  336,  331,  327,  322,  318,  313,  309,  305,  301,  297,  293,  289,
+     285,  281,  277,  273,  270,  266,  263,  259,  256,  252,  249,  245,  242,  239,
+     236,  233,  230,
+};
+
+/* The thermocouple line of plate_tc_to_temp: T_tc = (code - off) * k + c deg C. */
+struct tc_line {
+    int16_t off;
+    float k, c;
+};
+
+static const struct tc_line tc_lines[] = {
+    [PLATE_UNKNOWN] = { 143, 0.0885f, -3.1847f },
+    [PLATE_BS50]    = { 143, 0.0885f, -3.1847f },
+    [PLATE_AL50]    = { 128, 0.0917f, -5.965f },
+    [PLATE_BS50_1]  = { 116, 0.0931f, -6.267f },
+    [PLATE_AL50_1]  = { 143, 0.0978f, -5.088f },
+    [PLATE_CP50]    = { 138, 0.096f, -4.4919f },
+};
+
+static const char *const plate_names[] = {
+    [PLATE_BS50] = "BS50", [PLATE_AL50] = "AL50", [PLATE_BS50_1] = "BS50_1", [PLATE_AL50_1] = "AL50_1",
+    [PLATE_CP50] = "CP50",
+};
+
+/* The windows of adapter_classify_id, in the order it tries them: SA115, SA210, SA245, then SA80. */
+struct adapter_windows {
+    uint8_t cls;
+    uint8_t count;
+    uint16_t base[4];
+};
+
+static const struct adapter_windows adapters[] = {
+    { MODULE_SA115, 2, { 1275, 1807 } },
+    { MODULE_SA210, 2, { 1383, 2046 } },
+    { MODULE_SA245, 2, { 1513, 2349 } },
+    { MODULE_SA80,  4, { 2768, 3368, 1668, 1865 } },
+};
+
+static const char *const adapter_names[] = {
+    [MODULE_SA80] = "SA80", [MODULE_SA115] = "SA115", [MODULE_SA210] = "SA210", [MODULE_SA245] = "SA245",
+};
+
+/* ---- 1-Wire on PB12, the timing of the stock's routines ------------------------------------------------------ */
+
+static void ow_line(bool high)
+{
+    if (high) {
+        gpio_set(GPIOB, PIN_OW);
+    } else {
+        gpio_clear(GPIOB, PIN_OW);
+    }
+}
+
+static bool ow_sense(void)
+{
+    return (GPIOB->INDR & (1u << PIN_OW)) != 0;
+}
+
+/*
+ * ow_reset_presence 0x08024262: 500 us low, then the chip must pull the line low within 250 us and let it go before
+ * 240 us more. Interrupts are off from the release on (at most 0.5 ms), as they are for every byte below.
+ */
+static bool ow_reset(void)
+{
+    unsigned us = 0;
+
+    ow_line(true);
+    delay_us(20);
+    ow_line(false);
+    delay_us(500);
+    __disable_irq();
+    ow_line(true);
+    delay_us(2);
+    while (ow_sense() && ow_sense()) {
+        delay_us(2);
+        us += 2u;
+        if (us > 250u) {
+            __enable_irq();
+            return false;
+        }
+    }
+    for (us = 0; us <= 250u && !ow_sense(); us += 2u) {
+        delay_us(2);
+    }
+    __enable_irq();
+    return us < 240u;
+}
+
+/* 0x08029C0C: LSB first, each bit 2 us low, 48 us at its value, 10 us high. */
+static void ow_write_byte(uint8_t v)
+{
+    __disable_irq();
+    for (unsigned i = 0; i < 8u; i++, v >>= 1) {
+        ow_line(false);
+        delay_us(2);
+        ow_line(v & 1u);
+        delay_us(48);
+        ow_line(true);
+        delay_us(10);
+    }
+    __enable_irq();
+}
+
+/* 0x08023DFC: LSB first, each bit 2 us low, released, sampled 3 us later, 55 us to the next. */
+static uint8_t ow_read_byte(void)
+{
+    uint8_t v = 0;
+
+    __disable_irq();
+    for (unsigned i = 0; i < 8u; i++) {
+        v >>= 1;
+        ow_line(false);
+        delay_us(2);
+        ow_line(true);
+        delay_us(3);
+        if (ow_sense()) {
+            v |= 0x80u;
+        }
+        delay_us(55);
+    }
+    __enable_irq();
+    return v;
+}
+
+/* ow_read_rom 0x0801BF9C */
+static bool ow_read_rom(uint8_t rom[8])
+{
+    if (!ow_reset()) {
+        return false;
+    }
+    board_idle();
+    ow_write_byte(OW_READ_ROM);
+    for (unsigned i = 0; i < 8u; i++) {
+        board_idle();
+        rom[i] = ow_read_byte();
+    }
+    return true;
+}
+
+/* ow_read_mem 0x0801BF60 through ow_select 0x08029C48: Skip ROM, Read Memory, the address low byte first. */
+static bool ow_read_memory(uint16_t address, uint8_t *dst, unsigned n)
+{
+    if (!ow_reset()) {
+        return false;
+    }
+    board_idle();
+    ow_write_byte(OW_SKIP_ROM);
+    board_idle();
+    ow_write_byte(OW_READ_MEMORY);
+    board_idle();
+    ow_write_byte((uint8_t)address);
+    board_idle();
+    ow_write_byte((uint8_t)(address >> 8));
+    while (n--) {
+        board_idle();
+        *dst++ = ow_read_byte();
+    }
+    return true;
+}
+
+/* ---- Module detection --------------------------------------------------------------------------------------- */
+
+static bool str_eq(const char *a, const char *b)
+{
+    while (*a != '\0' && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+/*
+ * plate_eeprom_read: the key is ROM bytes 6-7 XOR ((rom[5] << 3 | rom[1] << 7 | rom[0] << 11) AND bytes 2-3), every
+ * halfword of the name and of its CRC is XOR the key, and the CRC unit's CRC-32 of the name's five words must match.
+ * One try; the stock tries the key and the CRC four times each.
+ */
+static bool plate_read_name(char name[MODULE_NAME_LEN + 1u])
+{
+    uint8_t rom[8], mem[EEPROM_READ_LEN];
+    uint16_t words[EEPROM_NAME_WORDS];
+
+    if (!ow_read_rom(rom) || !ow_read_memory(0, mem, sizeof mem)) {
+        return false;
+    }
+
+    uint16_t key = (uint16_t)((rom[6] | rom[7] << 8)
+                              ^ (((rom[5] << 3) | (rom[1] << 7) | (rom[0] << 11)) & (rom[2] | rom[3] << 8)));
+    uint32_t crc = (uint32_t)(uint16_t)((mem[20] | mem[21] << 8) ^ key)
+                 | (uint32_t)(uint16_t)((mem[22] | mem[23] << 8) ^ key) << 16;
+
+    for (unsigned i = 0; i < EEPROM_NAME_WORDS; i++) {
+        words[i] = (uint16_t)((mem[2u * i] | mem[2u * i + 1u] << 8) ^ key);
+    }
+    CRC->CTLR = CRC_CTLR_RESET;
+    for (unsigned i = 0; i < EEPROM_NAME_WORDS; i += 2u) {
+        CRC->DATAR = words[i] | (uint32_t)words[i + 1u] << 16;
+    }
+    if (CRC->DATAR != crc) {
+        return false;
+    }
+    for (unsigned i = 0; i < EEPROM_NAME_WORDS; i++) {
+        name[2u * i] = (char)words[i];
+        name[2u * i + 1u] = (char)(words[i] >> 8);
+    }
+    name[MODULE_NAME_LEN] = '\0';
+    return true;
+}
+
+/* adapter_classify_id: with no class yet every window in order, with a class only its own. */
+static uint8_t adapter_classify(uint16_t code, uint8_t previous)
+{
+    for (unsigned a = 0; a < sizeof adapters / sizeof adapters[0]; a++) {
+        if (previous != MODULE_NONE && previous != adapters[a].cls) {
+            continue;
+        }
+        for (unsigned w = 0; w < adapters[a].count; w++) {
+            if ((uint32_t)code - adapters[a].base[w] <= ADAPTER_WINDOW) {
+                return adapters[a].cls;
+            }
+        }
+    }
+    return MODULE_NONE;
+}
+
+/* module_detect_step, step 2: PB12 driven high (module_lines_mode(4)), then single conversions of PA3. */
+static uint8_t adapter_detect(void)
+{
+    uint8_t cls = MODULE_NONE;
+    unsigned hits = 0, misses = 0;
+
+    gpio_set(GPIOB, PIN_OW);
+    gpio_cfg(GPIOB, PIN_OW, GPIO_OUT_PP);
+    for (unsigned i = 0; i < ADAPTER_SETTLE_MS * 1000u / SETTLE_STEP_US; i++) {
+        delay_us(SETTLE_STEP_US);
+        board_idle();
+    }
+    for (unsigned i = 0; i < ADAPTER_READS; i++) {
+        uint16_t code = adc_read(ADC_CH_PA3);
+
+        if (code >= ADAPTER_CODE_MAX) {
+            continue;
+        }
+        cls = adapter_classify(code, cls);
+        if (cls == MODULE_NONE) {
+            hits = 0;
+            if (++misses >= ADAPTER_MATCHES) {
+                break;
+            }
+        } else {
+            misses = 0;
+            if (++hits >= ADAPTER_MATCHES) {
+                return cls;
+            }
+        }
+    }
+    return MODULE_NONE;
+}
+
+void module_init(void)
+{
+    RCC->AHBPCENR |= RCC_CRCEN;
+    RCC->APB2PCENR |= RCC_IOPBEN;
+    gpio_set(GPIOB, PIN_OW);
+    gpio_cfg(GPIOB, PIN_OW, GPIO_OUT_OD);
+}
+
+void module_detect(struct module *m)
+{
+    m->cls = MODULE_NONE;
+    m->subtype = PLATE_UNKNOWN;
+    m->name_valid = false;
+    m->name[0] = '\0';
+
+    gpio_set(GPIOB, PIN_OW);
+    gpio_cfg(GPIOB, PIN_OW, GPIO_OUT_OD);
+    if (!ow_reset()) {
+        m->cls = adapter_detect();
+        return;
+    }
+    m->cls = MODULE_PLATE;
+    m->name_valid = plate_read_name(m->name);
+    if (!m->name_valid) {
+        return;
+    }
+    for (uint8_t s = PLATE_BS50; s <= PLATE_CP50; s++) {
+        if (str_eq(plate_names[s], m->name)) {
+            m->subtype = s;
+        }
+    }
+}
+
+const char *module_adapter_name(uint8_t cls)
+{
+    return adapter_names[cls];
+}
+
+/*
+ * ntc_table_lookup and plate_ntc_temp: an exact code gives its own temperature, a code between two entries the
+ * straight line between them; the stock does it in float and truncates to 0.1 deg C, here it is the same fraction in
+ * integers, C division truncating alike.
+ */
+int32_t module_ntc_dc(uint16_t code)
+{
+    if (code > ntc_table[0] || code < ntc_table[NTC_COUNT - 1u]) {
+        return 0;
+    }
+    for (unsigned i = 0; i + 1u < NTC_COUNT; i++) {
+        if (code == ntc_table[i]) {
+            return (int32_t)(5u * i) - 300;
+        }
+        if (code > ntc_table[i + 1u]) {
+            int32_t span = ntc_table[i] - ntc_table[i + 1u];
+
+            return (((int32_t)(5u * (i + 1u)) - 300) * span - 5 * (code - ntc_table[i + 1u])) / span;
+        }
+    }
+    return (int32_t)(5u * (NTC_COUNT - 1u)) - 300;
+}
+
+/* plate_temp_read 0x0801C1EC and plate_tc_to_temp, in float as the stock. */
+int32_t module_plate_dc(uint8_t subtype, uint16_t code, int32_t ntc_dc)
+{
+    const struct tc_line *line = &tc_lines[subtype];
+
+    if (code > TC_OPEN_CODE) {
+        return TC_OPEN_DC;
+    }
+
+    int16_t tc_dc = (int16_t)(int32_t)(((float)((int32_t)code - line->off) * line->k + line->c) * 10.0f);
+
+    return (int16_t)((PLATE_CALIB_K * (tc_dc + ntc_dc)) / 1000);
+}

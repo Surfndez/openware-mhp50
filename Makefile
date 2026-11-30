@@ -43,7 +43,8 @@ CFLAGS := -mcpu=cortex-m3 -mthumb -Os -Wall -Wextra -ffreestanding -MMD -MP \
           -Ifw/common -Ivendor/wch -DCH32F20x_D8W
 
 LOADER_OBJ := $(addprefix $(BUILD)/loader/,startup.o system.o board.o usb.o flash.o main.o)
-APP_OBJ    := $(addprefix $(BUILD)/app/,startup.o system.o board.o usb.o log.o spi.o fault.o main.o)
+APP_OBJ    := $(addprefix $(BUILD)/app/,startup.o system.o board.o usb.o log.o spi.o lcd.o fonts.o adc.o module.o \
+                fault.o main.o)
 
 LOADER_HEX := $(BUILD)/loader/mhp50_loader.hex
 APP_HEX    := $(BUILD)/app/mhp50_app.hex
@@ -54,11 +55,12 @@ FORCE:
 
 .DEFAULT_GOAL := help
 
-.PHONY: help loader app miniware install stock bench-env flash info log log-follow fault dump clean FORCE
+.PHONY: help loader app fonts miniware install stock bench-env flash info log log-follow fault dump clean FORCE
 
 help:
 	@echo "make loader     build $(LOADER_HEX): the loader (flash 0x08010000-0x08011FFF), in the form of the stock Miniware hex"
 	@echo "make app        build $(APP_HEX): the application (flash 0x08012000-0x08052FFF)"
+	@echo "make fonts      regenerate fw/app/fonts.c and fonts.h from vendor/fonts/"
 	@echo "make miniware   download the stock Miniware firmware into vendor/miniware/ (make stock fetches the V3.02 zip itself)"
 	@echo "make clean      remove build output"
 	@echo "BENCH_HOST=user@host runs the targets below on that host over ssh; empty (default): on this computer. Put it in local.mk"
@@ -76,6 +78,10 @@ loader: $(LOADER_HEX)
 
 app: $(APP_HEX)
 	@$(SIZE) $(BUILD)/app/mhp50_app.elf
+
+# The screen font: generated C, committed, so the build needs no font tools.
+fonts:
+	python3 tools/mkfont.py
 
 # Every image builds its own object files from its own directory and fw/common.
 define image_rules

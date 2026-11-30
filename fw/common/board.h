@@ -7,8 +7,10 @@
 #include "ch32f20x.h"
 
 /* GPIO CFGLR/CFGHR nibble, MODE[1:0] in the low two bits and CNF[1:0] above them. */
+#define GPIO_ANALOG         0x0u
 #define GPIO_IN_FLOAT       0x4u
 #define GPIO_OUT_PP         0x3u            /* push-pull, 50 MHz */
+#define GPIO_OUT_OD         0x7u            /* open drain, 50 MHz */
 #define GPIO_AF_PP          0xBu            /* alternate function push-pull, 50 MHz */
 
 void gpio_cfg(GPIO_TypeDef *port, unsigned pin, uint32_t mode);
@@ -35,6 +37,10 @@ void systick_start(bool interrupt);
 /* Busy waits that only read SysTick, so they work with its interrupt on or off; systick_start first. */
 void delay_us(uint32_t us);
 void delay_ms(uint32_t ms);
+
+/* Drivers call it while they wait, between transfers that may be split; an image that links such a driver defines it
+ * (the application: fw/app/main.c, where it polls USB). */
+void board_idle(void);
 
 /* One 150 ms beep of the buzzer on PB8, driven as a GPIO at 2 kHz. */
 void beep(void);
