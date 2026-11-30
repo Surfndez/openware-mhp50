@@ -3,6 +3,9 @@
 Open firmware for the Miniware MHP50 mini hot plate (CH32F208WBU6). The stock firmware is taken apart in
 `docs/mhp50.md`; the goal and the owner's decisions are in `docs/SPEC.md`.
 
+OpenWare is a project to rewrite the bad firmware of Miniware's excellent hardware. Its other firmware:
+[openware-ts1c](https://github.com/vvzvlad/openware-ts1c) for the TS1C cordless soldering station and its iron.
+
 Right now the repository holds a permanent USB loader and an application. It identifies the module in the socket (the
 plates by their 1-Wire EEPROM, the iron adapters by PA3) and reads the temperatures by the stock formulas. Any module
 works in one of two modes: a constant temperature set with the buttons (A and B, 5 °C a press), or a G-code profile
