@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" alt="OpenWare" width="480"></p>
+
 # openware-mhp50
 
 Open firmware for the Miniware MHP50 mini hot plate (CH32F208WBU6). The stock firmware is taken apart in
