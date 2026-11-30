@@ -20,6 +20,7 @@ uint8_t spi1_xfer(uint8_t out);
 #define W25Q_DISK_BASE      0x400000u
 #define W25Q_DISK_BLOCKS    512u
 #define W25Q_BLOCK_SIZE     4096u           /* one erase sector */
+#define W25Q_PAGE_SIZE      256u            /* one page program */
 #define W25Q_DISK_END       (W25Q_DISK_BASE + W25Q_DISK_BLOCKS * W25Q_BLOCK_SIZE)
 
 /*
@@ -36,5 +37,13 @@ void w25q_read(uint32_t address, uint8_t *dst, uint16_t len);
  * write enable 0x06 and followed by the busy wait on status 0x05. False, with nothing done, when the block is not
  * inside the disk: the erase and the program refuse every address outside [W25Q_DISK_BASE, W25Q_DISK_END). */
 bool w25q_write_block(uint32_t address, const uint8_t *data);
+
+/*
+ * The two halves of the block write, for a writer that owns its own flash and pays for the erase only when it
+ * crosses into a new sector (runlog.c). Each refuses, with nothing done, an address outside the disk and returns
+ * when the chip is idle again: the erase takes 45 ms typical and up to 400 ms, a page program 0.4 to 3 ms.
+ */
+bool w25q_erase_block(uint32_t address);                            /* the 4 KB sector that holds address */
+bool w25q_program_page(uint32_t address, const uint8_t *data);      /* 256 bytes at address, a multiple of 256 */
 
 #endif

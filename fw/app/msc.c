@@ -12,6 +12,12 @@
  * Where the host and the command disagree about the data stage (the thirteen cases of the BOT specification, 6.7),
  * the device moves what both agree on, stalls the host's pipe for the rest and reports it in the CSW: the residue,
  * and status 2 (phase error) where the directions or the sizes of READ(10) and WRITE(10) do not match.
+ *
+ * The host is not the only writer any more: the firmware writes the volume too (disk.c). A host that has it mounted
+ * holds its FAT and root directory in a cache of its own, so two things keep the two views from fighting.
+ * msc_medium_changed() makes the next command fail with UNIT ATTENTION, which is how a removable medium tells a host
+ * to throw that cache away and read the volume again; and msc_allow_writes(false) refuses WRITE(10) for as long as a
+ * run lasts, because the run is writing log pages into clusters the host's cache still believes are free.
  */
 
 #include "msc.h"
@@ -51,10 +57,14 @@
 /* Sense keys and additional sense codes (the qualifier is always 0) */
 #define SENSE_MEDIUM_ERROR          0x03u
 #define SENSE_ILLEGAL_REQUEST       0x05u
+#define SENSE_DATA_PROTECT          0x07u
+#define SENSE_UNIT_ATTENTION        0x06u
 #define ASC_WRITE_ERROR             0x0Cu
 #define ASC_INVALID_OPCODE          0x20u
 #define ASC_LBA_OUT_OF_RANGE        0x21u
 #define ASC_INVALID_FIELD_IN_CDB    0x24u
+#define ASC_WRITE_PROTECTED         0x27u
+#define ASC_MEDIUM_MAY_HAVE_CHANGED 0x28u   /* "not ready to ready change, medium may have changed" */
 
 #define INQUIRY_EVPD                0x01u
 #define REQUEST_SENSE_SIZE          18u
@@ -123,6 +133,8 @@ static uint8_t block[W25Q_BLOCK_SIZE];  /* one block of READ(10) or WRITE(10) */
 static uint8_t sense_key;
 static uint8_t sense_asc;
 static uint32_t blocks_written;
+static volatile bool medium_changed;    /* the firmware wrote the volume: tell the host once */
+static volatile bool writes_allowed = true;
 
 static uint32_t get_le32(const uint8_t *p)
 {
@@ -206,9 +218,16 @@ static enum direction blocks(const uint8_t *cb)
 /* Run the command block: fill reply[] or set up the blocks, return the direction of its data. */
 static enum direction scsi(const uint8_t *cb)
 {
-    if (cb[0] != SCSI_REQUEST_SENSE) {
+    /* Everything the host has cached of this volume is stale; reported once, on the first command after the
+     * firmware's write, as a removable medium reports a medium change. INQUIRY and REQUEST SENSE are left out: SPC
+     * has them answer whatever the state of the device, so neither may be failed for this and neither takes it. */
+    if (cb[0] != SCSI_REQUEST_SENSE && cb[0] != SCSI_INQUIRY) {
         sense_key = 0;
         sense_asc = 0;
+        if (medium_changed) {
+            medium_changed = false;
+            return fail(SENSE_UNIT_ATTENTION, ASC_MEDIUM_MAY_HAVE_CHANGED);
+        }
     }
     switch (cb[0]) {
     case SCSI_TEST_UNIT_READY:
@@ -250,8 +269,13 @@ static enum direction scsi(const uint8_t *cb)
         put_be32(reply, W25Q_DISK_BLOCKS - 1u);         /* the last block */
         put_be32(reply + 4, W25Q_BLOCK_SIZE);
         return reply_in(READ_CAPACITY_SIZE, READ_CAPACITY_SIZE);
-    case SCSI_READ_10:
     case SCSI_WRITE_10:
+        /* A run owns the volume: it is writing its log into clusters the host's cached FAT still has as free. */
+        if (!writes_allowed) {
+            return fail(SENSE_DATA_PROTECT, ASC_WRITE_PROTECTED);
+        }
+        return blocks(cb);
+    case SCSI_READ_10:
         return blocks(cb);
     }
     return fail(SENSE_ILLEGAL_REQUEST, ASC_INVALID_OPCODE);
@@ -393,12 +417,15 @@ void msc_work(void)
     uint8_t what = job;
     uint32_t epoch_then = epoch;
     bool ok = true;
+    bool write_protected = false;
 
     usb_unlock(lock);
     if (what == JOB_READ) {
         w25q_read(cmd.address, block, W25Q_BLOCK_SIZE);
     } else if (what == JOB_WRITE) {
-        ok = w25q_write_block(cmd.address, block);
+        /* The run may have begun after this block was accepted: then it does not go in after all. */
+        write_protected = !writes_allowed;
+        ok = !write_protected && w25q_write_block(cmd.address, block);
         if (ok) {
             blocks_written++;
         }
@@ -415,7 +442,8 @@ void msc_work(void)
             send_next_in();
         } else {
             if (!ok) {
-                fail(SENSE_MEDIUM_ERROR, ASC_WRITE_ERROR);
+                fail(write_protected ? SENSE_DATA_PROTECT : SENSE_MEDIUM_ERROR,
+                     write_protected ? ASC_WRITE_PROTECTED : ASC_WRITE_ERROR);
             }
             data_out_next();
         }
@@ -487,4 +515,14 @@ bool msc_class_request(const struct usb_setup *s, uint8_t *data, uint16_t *len)
 uint32_t msc_blocks_written(void)
 {
     return blocks_written;
+}
+
+void msc_medium_changed(void)
+{
+    medium_changed = true;
+}
+
+void msc_allow_writes(bool allow)
+{
+    writes_allowed = allow;
 }

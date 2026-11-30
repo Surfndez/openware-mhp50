@@ -44,6 +44,10 @@ void delay_ms(uint32_t ms);
  * block read or write; a block write erases and programs 4 KB, tens of ms and up to about 0.45 s). */
 void board_idle(void);
 
+/* Milliseconds since the image started, for what times itself (the application: fw/app/main.c, from SysTick; an
+ * image whose code asks for them defines it). */
+uint32_t board_ms(void);
+
 /* One 150 ms beep of the buzzer on PB8, driven as a GPIO at 2 kHz. */
 void beep(void);
 

@@ -2,9 +2,12 @@
 /  Configurations of FatFs Module
 /---------------------------------------------------------------------------*/
 
-/* openware-mhp50: the template of FatFs R0.16 with these changes for the read-only view of the USB disk (msc.c,
-   disk.c): FF_FS_READONLY 1; FF_CODE_PAGE 437; FF_USE_LFN 1, FF_LFN_UNICODE 2 (long names in UTF-8); FF_MIN_SS and
-   FF_MAX_SS 4096, the sector of the stock volume; FF_FS_TINY 1, the file read through the volume's sector buffer. */
+/* openware-mhp50: the template of FatFs R0.16 with these changes for the application's view of the USB disk (msc.c,
+   disk.c): FF_CODE_PAGE 437; FF_USE_LFN 1, FF_LFN_UNICODE 2 (long names in UTF-8); FF_MIN_SS and FF_MAX_SS 4096, the
+   sector of the stock volume; FF_FS_TINY 1, the file read and written through the volume's sector buffer;
+   FF_FS_READONLY 0, so that disk.c can make room for the run log and store an uploaded file; FF_USE_EXPAND 1, which
+   gives the run log one unbroken block of the volume to be written without FatFs; FF_FS_NORTC 1, because the plate
+   has no clock to date a file by. */
 
 #define FFCONF_DEF	80386	/* Revision ID */
 
@@ -12,7 +15,7 @@
 / Function Configurations
 /---------------------------------------------------------------------------*/
 
-#define FF_FS_READONLY	1
+#define FF_FS_READONLY	0
 /* This option switches read-only configuration. (0:Read/Write or 1:Read-only)
 /  Read-only configuration removes writing API functions, f_write(), f_sync(),
 /  f_unlink(), f_mkdir(), f_chmod(), f_rename(), f_truncate(), f_getfree()
@@ -42,7 +45,7 @@
 /* This option switches fast seek feature. (0:Disable or 1:Enable) */
 
 
-#define FF_USE_EXPAND	0
+#define FF_USE_EXPAND	1
 /* This option switches f_expand(). (0:Disable or 1:Enable) */
 
 
@@ -253,7 +256,7 @@
 /  Note that enabling exFAT discards ANSI C (C89) compatibility. */
 
 
-#define FF_FS_NORTC		0
+#define FF_FS_NORTC		1
 #define FF_NORTC_MON	1
 #define FF_NORTC_MDAY	1
 #define FF_NORTC_YEAR	2025

@@ -6,6 +6,9 @@
   mhp50.py spi-read ADDR SIZE OUT  app: read the external W25Q64 flash (8 MB) into the file OUT
   mhp50.py ls                      app: list the files on the plate's USB disk (name, size, profile or not)
   mhp50.py get NAME [-o FILE]      app: read one file off the plate's USB disk into FILE, or to stdout
+  mhp50.py put FILE [--as NAME]    app: write FILE onto the plate's USB disk, under NAME if given
+  mhp50.py format --delete-all-files
+                                   app: rewrite the plate's USB disk empty; every file on it is lost
   mhp50.py dump DIR                app: read everything worth keeping into DIR: the bootloader 0x08000000-0x0800FFFF,
                                    the option bytes, the UID and the whole W25Q64
   mhp50.py flash FILE.hex          flash the application (0x08012000-0x08052FFF only), restart it, check it runs
@@ -39,6 +42,10 @@ REQ_CLEAR_FAULT = 0x04
 REQ_RESET = 0x06
 REQ_SPI_READ = 0x09
 REQ_BUTTON = 0x0A
+REQ_PUT_BEGIN = 0x0B
+REQ_PUT_DATA = 0x0C
+REQ_PUT_END = 0x0D
+REQ_FORMAT = 0x0E
 BMREQ_VENDOR_IN = 0xC0
 BMREQ_VENDOR_OUT = 0x40
 CHUNK = 64
@@ -55,6 +62,10 @@ SECTOR = 4096
 DISK_PART_LBA = 63
 DISK_PART_SECTORS = 449
 DISK_LABEL = "MHP50_APP"
+PUT_MAX_NAME = 64                               # PUT_MAX_NAME in fw/common/mhp50.h
+PUT_MAX_SIZE = 4096                             # PUT_MAX_SIZE there: as long as a profile may be
+WRITE_WAIT_S = 5.0                              # the plate writes an uploaded file from its main loop
+FORMAT_WAIT_S = 15.0                            # seven sectors of erases and page programs
 
 APP_BASE = 0x08012000
 APP_END = 0x08053000                            # the writable range is [APP_BASE, APP_END)
@@ -476,6 +487,76 @@ def cmd_get(args):
         sys.stdout.buffer.flush()
 
 
+def wait_for_volume(dev, wanted, deadline_s=WRITE_WAIT_S, settle_s=0.0):
+    """The volume once wanted(it) is true; None if it never is before the deadline. The plate writes the disk from its
+    main loop, a moment after it has answered the request that asked for it, so the first read waits settle_s for that
+    to start; a volume read in the middle of a write does not look like a volume at all, and a plate busy erasing does
+    not answer its control requests either: all of that is only "not yet" here."""
+    time.sleep(settle_s)
+    deadline = time.monotonic() + deadline_s
+    last = None
+    while True:
+        try:
+            volume = mount(spi_reader(dev))
+            if wanted(volume):
+                return volume
+        except (SystemExit, usb.core.USBError) as e:
+            last = e                    # a volume caught half rewritten, or a plate with no time to answer
+        if time.monotonic() >= deadline:
+            if last is not None:
+                print("the last look at the volume said: %s" % last, file=sys.stderr)
+            return None
+        time.sleep(0.2)
+
+
+def fat_free(volume):
+    """How many of the volume's clusters its FAT says nobody is using."""
+    return sum(1 for c in range(2, volume["clusters"] + 2) if fat_next(volume, c) == 0)
+
+
+def cmd_put(args):
+    data = Path(args.file).read_bytes()
+    name = (args.name or Path(args.file).name).encode()
+    if not 0 < len(name) <= PUT_MAX_NAME:
+        sys.exit(f"the name is empty or longer than {PUT_MAX_NAME} bytes")
+    if len(data) > PUT_MAX_SIZE:
+        sys.exit(f"{args.file}: {len(data)} bytes, more than the {PUT_MAX_SIZE} the plate takes")
+    dev = require_device()
+    shown = name.decode(errors="replace")
+    # The plate stalls every one of these while a run is going, and says so in its log.
+    try:
+        dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_PUT_BEGIN, 0, 0, name)
+        for offset in range(0, len(data), CHUNK):
+            dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_PUT_DATA, offset & 0xFFFF, offset >> 16,
+                              data[offset:offset + CHUNK])
+        dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_PUT_END, len(data) & 0xFFFF, len(data) >> 16, None)
+    except usb.core.USBError:
+        sys.exit(f"{shown}: the plate refused the upload, because a run is going or the name will not do; see `log`")
+    # The plate takes the request but writes the file afterwards: read the volume back rather than trust the request.
+    there = wait_for_volume(dev, lambda volume: any(
+        e["name"].encode() == name and e["size"] == len(data) and not e["is_dir"] for e in volume["files"]))
+    if there is None:
+        sys.exit(f"{shown}: the plate took the {len(data)} bytes but the file is not on the disk; see `log`")
+    print(f"{shown}: {len(data)} bytes on the disk")
+
+
+def cmd_format(args):
+    if not args.delete_all_files:
+        sys.exit("format destroys every file on the plate's disk: pass --delete-all-files to go ahead")
+    dev = require_device()
+    try:
+        dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_FORMAT, 0, 0, None)
+    except usb.core.USBError:
+        sys.exit("the plate refused the format, because a run is going; see `log`")
+    # An empty root directory is not enough: the FAT is what tells a formatted volume from one whose files were
+    # merely deleted, and it is read back here rather than taken from the geometry of the disk.
+    volume = wait_for_volume(dev, lambda v: not v["files"] and fat_free(v) == v["clusters"],
+                             deadline_s=FORMAT_WAIT_S, settle_s=1.0)
+    if volume is None:
+        sys.exit("the disk still has files, or clusters its FAT calls taken; see `log`")
+    print(f"volume {volume['label']}: empty, all {volume['clusters']} clusters free in the FAT")
+
+
 def cmd_dump(args):
     dev = require_device()
     out_dir = Path(args.dir)
@@ -597,6 +678,14 @@ def main():
     get.add_argument("name")
     get.add_argument("-o", "--output", help="write to this file instead of stdout")
     get.set_defaults(func=cmd_get)
+    put = sub.add_parser("put")
+    put.add_argument("file")
+    put.add_argument("--as", dest="name", help="the name on the disk; the file's own name by default")
+    put.set_defaults(func=cmd_put)
+    fmt = sub.add_parser("format")
+    fmt.add_argument("--delete-all-files", action="store_true",
+                     help="required: formatting loses every file on the plate's disk")
+    fmt.set_defaults(func=cmd_format)
     dump = sub.add_parser("dump")
     dump.add_argument("dir")
     dump.set_defaults(func=cmd_dump)

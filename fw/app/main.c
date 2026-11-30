@@ -18,13 +18,17 @@
  * until it is stopped (docs/SPEC.md 1). A stop, the end of a profile or a fault turns the heater off at once.
  *
  * The six lines of the screen go into the text log in the noinit RAM ring whenever they change, the regulator a line
- * every period. The application answers the vendor requests of mhp50.h over USB: info, memory reads, reads of the
- * external W25Q64, a button press, reset, clearing the fault record. Whatever faults ends in fault.c, which resets into
- * the loader.
+ * every period. The same text goes onto the plate's own disk as the run writes it, in RUNLOG.TXT (runlog.c), so the
+ * log of the last run is there for a computer to read; the file holds that run and nothing of the one before it.
+ * The application answers the vendor requests of mhp50.h over USB: info, memory reads, reads of the external W25Q64,
+ * a button press, a file uploaded onto the disk, reset, clearing the fault record. Whatever faults ends in fault.c,
+ * which resets into the loader.
  *
- * Over the same USB the host sees the stock disk (msc.c) and writes profile files onto it; the firmware reads the
- * disk only (disk.c): it lists the G-code files at the start and again once the host has stopped writing for a second.
- * USB runs in its interrupt; what needs SPI1 (the W25Q64 reads and writes) waits for the main loop and board_idle().
+ * Over the same USB the host sees the stock disk (msc.c) and writes profile files onto it; the firmware reads it
+ * (disk.c), listing the G-code files at the start and again once the host has stopped writing for a second, and
+ * writes it only with the heater off: the room for the run's log, and a file uploaded over USB, which is refused
+ * while a run is going. USB runs in its interrupt; what needs SPI1 (the W25Q64 reads and writes) waits for the main
+ * loop and board_idle().
  *
  * Nothing here touches PC0-PC2.
  */
@@ -44,6 +48,7 @@
 #include "msc.h"
 #include "profile.h"
 #include "regulator.h"
+#include "runlog.h"
 #include "tilt.h"
 #include "usb.h"
 #include "spi.h"
@@ -88,14 +93,52 @@ static bool app_in_request(const struct usb_setup *s, uint8_t *reply, uint16_t *
     return true;
 }
 
+/* Set by a request to write the disk that was refused because a run is going; the main loop says so in the log. */
+static volatile bool write_refused;
+
+/* Set by REQ_FORMAT; the main loop does the writing, where nothing heats. */
+static volatile bool format_wanted;
+
+/* Whether a run is going, for the request handler below: state is set further down this file. */
+static bool run_going(void);
+
 static bool app_out_request(const struct usb_setup *s, const uint8_t *data, uint16_t len)
 {
-    (void)data;
-    if (s->bRequest != REQ_BUTTON || len != 0 || s->wIndex != 0 || s->wValue == 0 || (s->wValue & ~BUTTON_ALL) != 0) {
+    switch (s->bRequest) {
+    case REQ_BUTTON:
+        if (len != 0 || s->wIndex != 0 || s->wValue == 0 || (s->wValue & ~BUTTON_ALL) != 0) {
+            return false;
+        }
+        buttons_inject((uint8_t)s->wValue);
+        return true;
+    /* An upload only stages bytes here; disk_put_work() writes the file from the main loop, with nothing heating. */
+    case REQ_PUT_BEGIN:
+        if (run_going()) {
+            write_refused = true;
+            return false;
+        }
+        return disk_put_begin(data, len);
+    case REQ_PUT_DATA:
+        return disk_put_data(usb_setup_addr(s), data, len);
+    case REQ_PUT_END:
+        if (run_going()) {
+            write_refused = true;
+            return false;
+        }
+        return len == 0 && disk_put_end(usb_setup_addr(s));
+    case REQ_FORMAT:
+        if (len != 0 || s->wValue != 0 || s->wIndex != 0) {
+            return false;
+        }
+        if (run_going()) {
+            write_refused = true;
+            return false;
+        }
+        format_wanted = true;
+        return true;
+    default:
         return false;
     }
-    buttons_inject((uint8_t)s->wValue);
-    return true;
 }
 
 static const struct usb_config usb_config = {
@@ -194,7 +237,7 @@ static struct {
 } sensed;
 
 static enum ui_mode mode = UI_HOLD;
-static enum ui_state state = UI_IDLE;
+static volatile enum ui_state state = UI_IDLE;      /* run_going() reads it in the USB interrupt */
 static int16_t hold_dc = HOLD_START_DC;
 static unsigned selected;                   /* the file of the list that profile mode would run */
 static struct profile prof;
@@ -246,6 +289,11 @@ static bool profile_running(void)
     return state == UI_RUNNING && mode == UI_PROFILE;
 }
 
+static bool run_going(void)
+{
+    return state == UI_RUNNING;
+}
+
 static void set_notice_bad_file(unsigned line)
 {
     char *p = put_str(notice, "Bad file");
@@ -267,11 +315,13 @@ static void stop_run(const char *reason)
     state = UI_IDLE;
     put_str(notice, reason);
     log_printf("run stopped%s%s\n", reason[0] != '\0' ? ": " : "", reason);
+    runlog_end();
 }
 
 static void start_run(void)
 {
     uint32_t now = ticks_ms;
+    uint32_t log_from = noinit.log.head;    /* the run's file holds the log from here on, the start itself included */
     enum regulator_fault refusal;
 
     if (sensed.m.cls == MODULE_NONE) {
@@ -312,6 +362,18 @@ static void start_run(void)
     run_module = sensed.m;
     run_start_ms = now;
     state = UI_RUNNING;
+    /* Nothing may write the volume for the length of the run, and the host is not waiting for an answer any more:
+     * what it staged before the run is dropped here rather than carried out when the run ends. */
+    if (disk_put_drop()) {
+        log_printf("disk: the staged upload is dropped, a run is starting\n");
+    }
+    if (format_wanted) {
+        format_wanted = false;
+        log_printf("disk: the format is dropped, a run is starting\n");
+    }
+    /* The heater is armed but off until the first regulator_tick() below in the loop, so the FatFs writes that make
+     * room for the run's log still happen with nothing heating. */
+    runlog_begin(log_from);
     log_printf("run started\n");
 }
 
@@ -397,6 +459,7 @@ static void run_profile(void)
             run_s = (now - run_start_ms) / 1000u;
             state = UI_DONE;
             log_printf("run done\n");
+            runlog_end();
         }
     }
 }
@@ -607,6 +670,11 @@ void board_idle(void)
     msc_work();
 }
 
+uint32_t board_ms(void)
+{
+    return ticks_ms;
+}
+
 int main(void)
 {
     uint32_t next_report_ms = 0, next_sensor_log_ms = 0;
@@ -648,6 +716,25 @@ int main(void)
             last_write_ms = ticks_ms;
             rescan = true;
         }
+        /* The host may write the volume only out of a run: for the length of one the plate owns it, and the one
+         * place that is sure never to leave that the wrong way round is here, every pass. */
+        msc_allow_writes(state != UI_RUNNING);
+        if (write_refused) {
+            write_refused = false;
+            log_printf("disk: write refused, a run is going\n");
+        }
+        /* The volume's FAT and directory change here, where nothing heats. */
+        if (state != UI_RUNNING && disk_put_work()) {
+            last_write_ms = ticks_ms;
+            rescan = true;
+        }
+        if (state != UI_RUNNING && format_wanted) {
+            format_wanted = false;
+            if (disk_format()) {
+                last_write_ms = ticks_ms;
+                rescan = true;
+            }
+        }
         if (rescan && ticks_ms - last_write_ms >= DISK_SETTLE_MS) {
             rescan = false;
             disk_scan();
@@ -671,6 +758,10 @@ int main(void)
         sound_beeps();
         if (redraw_now || state != state_before) {
             redraw();
+        }
+        /* Last, so the lines this pass logged are in the file before the next one starts. */
+        if (state == UI_RUNNING) {
+            runlog_poll();
         }
     }
 }

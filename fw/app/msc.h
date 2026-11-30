@@ -21,4 +21,15 @@ void msc_work(void);
 /* Blocks the host has written since the start. */
 uint32_t msc_blocks_written(void);
 
+/*
+ * The firmware has written the volume (disk.c): the host's cached FAT and root directory are stale. The next command
+ * that is not REQUEST SENSE fails with UNIT ATTENTION (sense 06h, ASC 28h 00h), which is a removable medium telling
+ * the host to read the volume afresh. Safe from the main loop while the protocol runs in the interrupt.
+ */
+void msc_medium_changed(void);
+
+/* Whether the host may write the volume at all. A run owns it: WRITE(10) is then refused as WRITE PROTECTED
+ * (sense 07h, ASC 27h 00h), because the run writes its log into clusters the host does not know are taken. */
+void msc_allow_writes(bool allow);
+
 #endif

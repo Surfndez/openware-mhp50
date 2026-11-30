@@ -12,7 +12,6 @@
 #define W25Q_WRITE_ENABLE   0x06u
 #define W25Q_SECTOR_ERASE   0x20u           /* 4 KB */
 #define W25Q_STATUS_BUSY    0x01u
-#define W25Q_PAGE_SIZE      256u
 
 uint8_t spi1_xfer(uint8_t out)
 {
@@ -86,8 +85,7 @@ static void w25q_wait_ready(void)
     gpio_set(GPIOB, PIN_FLASH_CS);
 }
 
-/* Erase the 4 KB sector that holds address. */
-static bool w25q_erase_sector(uint32_t address)
+bool w25q_erase_block(uint32_t address)
 {
     if (!w25q_in_disk(address)) {
         return false;
@@ -99,8 +97,7 @@ static bool w25q_erase_sector(uint32_t address)
     return true;
 }
 
-/* Program the 256-byte page at address, a multiple of 256. */
-static bool w25q_program_page(uint32_t address, const uint8_t *data)
+bool w25q_program_page(uint32_t address, const uint8_t *data)
 {
     if (!w25q_in_disk(address)) {
         return false;
@@ -117,7 +114,7 @@ static bool w25q_program_page(uint32_t address, const uint8_t *data)
 
 bool w25q_write_block(uint32_t address, const uint8_t *data)
 {
-    if (!w25q_erase_sector(address)) {
+    if (!w25q_erase_block(address)) {
         return false;
     }
     for (unsigned offset = 0; offset < W25Q_BLOCK_SIZE; offset += W25Q_PAGE_SIZE) {
