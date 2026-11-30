@@ -3,8 +3,9 @@
  * (heater.c), starts the screen, the fan, the LED and the two buttons, and once a second reads the module in the
  * socket and the sensors. Any module offers two modes: a constant temperature set with the buttons (A and B, 5 C a
  * press) or a profile picked from the .gcode files on the disk (A and B pick the file); a long A changes the mode, a
- * long B starts and stops. The profile runner (profile.c) walks the setpoint by time and asks for the fan, the LED and
- * the beeps of the profile's M200, M150 and K150, which this file applies.
+ * long B starts and stops. The profile runner (profile.c) walks the setpoint by time, keeps a heating step going until
+ * the plate has reached it, and asks for the fan, the LED and the beeps of the profile's M200, M150 and K150, which
+ * this file applies; a step that has not reached its target by its limit stops the run with "Step N too slow".
  *
  * A plate heats in both modes through the stock's regulator (regulator.c) and heater (heater.c): to the constant
  * temperature with the boost of the stock's Heat, or to the profile's setpoint without it, off during a K201 wait.
@@ -292,7 +293,9 @@ static void start_run(void)
             set_notice_bad_file(disk_file(selected)->valid ? prof.err_line : disk_file(selected)->err_line);
             return;
         }
-        line = profile_start(&run, &prof, MIN_DC, max_dc(), measured_dc(), now);
+        /* The runner waits for the temperature of a plate; a module whose temperature we cannot read yet
+         * would walk the profile by time. Only a plate reaches this line, the rest is refused above. */
+        line = profile_start(&run, &prof, MIN_DC, max_dc(), measured_dc(), sensed.m.cls == MODULE_PLATE, now);
         if (line != 0) {
             put_int(put_str(notice, "Refused, line "), (int32_t)line);
             return;
@@ -377,13 +380,19 @@ static void update_outputs(void)
     }
 }
 
-/* The profile runner's pass: the setpoint by time, the end of the profile, the beeps it asks for. */
+/* The profile runner's pass: the setpoint and the waits, the end of the profile, the beeps it asks for. */
 static void run_profile(void)
 {
     if (profile_running()) {
         uint32_t now = ticks_ms;
+        enum profile_state st = profile_tick(&run, now, measured_dc(), &setpoint_dc);
 
-        if (profile_tick(&run, now, measured_dc(), &setpoint_dc) == PROFILE_FINISHED) {
+        if (st == PROFILE_TOO_SLOW) {
+            char reason[LINE_LEN];
+
+            put_str(put_int(put_str(reason, "Step "), (int32_t)run.idx + 1), " too slow");
+            stop_run(reason);
+        } else if (st == PROFILE_FINISHED) {
             regulator_stop();
             run_s = (now - run_start_ms) / 1000u;
             state = UI_DONE;
@@ -455,6 +464,19 @@ static void read_sensors(void)
     }
 }
 
+/* What line 3 calls a step that is past its planned time, by enum profile_phase. */
+static const char *const phase_text[] = {
+    [PROFILE_PHASE_REACH] = "Reach ", [PROFILE_PHASE_SETTLE] = "Settle ", [PROFILE_PHASE_HOLD] = "Hold ",
+};
+
+/* Line 3 then: the target and the seconds left of the limit, the settle or the hold. */
+static void put_phase(char *line, uint8_t phase)
+{
+    char *p = put_str(put_int(put_str(line, phase_text[phase]), run.prof->step[run.idx].target_dc / 10), "C ");
+
+    put_str(put_int(p, (int32_t)((run.left_ms + 999u) / 1000u)), "s");
+}
+
 /* The six lines, as the screen shows them. */
 static void compose(char lines[LINES][LINE_LEN])
 {
@@ -495,6 +517,8 @@ static void compose(char lines[LINES][LINE_LEN])
         put_time(put_str(lines[3], "Done "), elapsed_s);
     } else if (state == UI_RUNNING && mode == UI_PROFILE && setpoint_dc == PROFILE_SETPOINT_OFF) {
         put_str(put_int(put_str(lines[3], "Wait <= "), run.prof->step[run.idx].target_dc / 10), "C");
+    } else if (profile_running() && run.phase != PROFILE_PHASE_MOVE) {
+        put_phase(lines[3], run.phase);
     } else if (state == UI_RUNNING) {
         p = put_time(put_str(lines[3], "Run "), elapsed_s);
         put_str(put_int(put_str(p, " set "), (mode == UI_HOLD ? hold_dc : setpoint_dc) / 10), "C");

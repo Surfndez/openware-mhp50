@@ -1,10 +1,11 @@
 /*
- * G-code profile parser and time-only runner, see profile.h.
+ * G-code profile parser and runner, see profile.h.
  *
  * The tokenizer and the K203, K107 and P001 rules are ported from the Ukuetis kiln controller
  * (ukuetis_controller_fw: main/gcode_parser.c, main/gcode_program_parser.cpp,
- * main/gcode_executor.cpp, main/target_temp_profile_logic.c). Numbers are read straight into
- * integers x1000, no floating point.
+ * main/gcode_executor.cpp, main/target_temp_profile_logic.c), and so are the tolerance and settle
+ * waits of a heating run, from its handle_k203_tick and handle_k107_tick. Numbers are read straight
+ * into integers x1000, no floating point.
  */
 
 #include <stddef.h>
@@ -16,6 +17,24 @@
 #define MAX_NUMBER      2000000000      /* x1000: a larger value saturates; the range checks refuse it, except
                                            C (2000000 s) and R, which then just stay at the maximum */
 #define MAX_TEMP_MILLI  3276700         /* the largest temperature a 0.1 C int16 holds */
+
+/* The waits, with the defaults of Ukuetis (gcode_executor_types.h DEFAULT_TEMPERATURE_TOLERANCE_C,
+ * gcode_constants.h MIN_TEMPERATURE_TOLERANCE_C, TEMPERATURE_STABILIZATION_TIME_MS and _K107_MS). */
+#define TOL_DEFAULT_DC      20          /* no P150: 2.0 C */
+#define TOL_PCT_MIN_DC      10          /* a percent of the target is at least 1.0 C */
+#define TOL_MAX_MILLI       400000      /* P150 D: 400.0 C, the highest setpoint any module allows */
+#define TOL_PCT_MAX_MILLI   100000      /* P150 P: 100 % */
+#define SETTLE_RAMP_MS      5000u       /* no P151 */
+#define SETTLE_HOLD_MS      20000u      /* no P152 */
+#define SETTLE_MAX_MS       3600000u    /* P151 and P152 take 0 to 3600 s */
+#define STEP_LIMIT_MS       300000u     /* a waiting step gets its planned time, this margin and its settle. The
+                                         * margin has to cover DOWN_MARGIN_DC of cooling as well as a lagging heater:
+                                         * on the bench 62 -> 52 C took 144 s with the fan where the NTC curve leaves
+                                         * it (0 %), and the last degrees went at 0.057 C/s. */
+#define DOWN_MARGIN_DC      100         /* 10.0 C: a line still waits this far above its target. The plate sheds it
+                                         * inside STEP_LIMIT_MS, but not by much at the bottom of the range: the
+                                         * plate cools 0.15-0.30 C/s at 100-145 C and 0.057-0.083 C/s at 52-62 C,
+                                         * where 10 C take 144 s. That measurement is what sets STEP_LIMIT_MS. */
 
 struct arg {
     char letter;
@@ -530,10 +549,44 @@ static const char *convert_p150(const struct cmd *c, struct profile *p)
 
     if (v < 0)
         return "tolerance below 0";
-    if (v > 6553500)
-        return "tolerance too big";
+    if (np && v > TOL_PCT_MAX_MILLI)
+        return "tolerance above 100 %";
+    if (nd && v > TOL_MAX_MILLI)
+        return "tolerance above 400.0 C";
     p->tol = (uint16_t)milli_to_dc(v);
     p->tol_is_pct = (np != 0);
+    return NULL;
+}
+
+static const char *convert_p151(const struct cmd *c, struct profile *p)
+{
+    int32_t sec = 0;
+
+    if (c->split)
+        return "number cut by a space";
+    if (!args_only(c, "C"))
+        return "P151 takes only C";
+    if (arg_get(c, 'C', &sec) != 1)
+        return "P151 needs one C";
+    if (sec < 0 || sec > (int32_t)SETTLE_MAX_MS)
+        return "settle outside 0 to 3600 s";
+    p->settle_ramp_ms = (uint32_t)sec;              /* x1000 of a second is already ms */
+    return NULL;
+}
+
+static const char *convert_p152(const struct cmd *c, struct profile *p)
+{
+    int32_t sec = 0;
+
+    if (c->split)
+        return "number cut by a space";
+    if (!args_only(c, "C"))
+        return "P152 takes only C";
+    if (arg_get(c, 'C', &sec) != 1)
+        return "P152 needs one C";
+    if (sec < 0 || sec > (int32_t)SETTLE_MAX_MS)
+        return "settle outside 0 to 3600 s";
+    p->settle_hold_ms = (uint32_t)sec;
     return NULL;
 }
 
@@ -542,7 +595,8 @@ static const char *convert(const struct cmd *c, struct profile *p, uint16_t line
 {
     bool k = (c->letter == 'K');
     bool pc = (c->letter == 'P');
-    bool numeric = (k && (c->number == 203 || c->number == 107 || c->number == 201)) || (pc && (c->number == 106 || c->number == 150)) ||
+    bool numeric = (k && (c->number == 203 || c->number == 107 || c->number == 201)) ||
+                   (pc && (c->number == 106 || c->number == 150 || c->number == 151 || c->number == 152)) ||
                    (c->letter == 'M' && (c->number == 200 || c->number == 150));
 
     if (numeric && c->overflow)
@@ -565,6 +619,10 @@ static const char *convert(const struct cmd *c, struct profile *p, uint16_t line
         return convert_p106(c, p);
     if (pc && c->number == 150)
         return convert_p150(c, p);
+    if (pc && c->number == 151)
+        return convert_p151(c, p);
+    if (pc && c->number == 152)
+        return convert_p152(c, p);
     return NULL;
 }
 
@@ -584,8 +642,10 @@ bool profile_parse(const char *text, uint32_t len, struct profile *p)
         return reject(p, 0, "file longer than 4096 bytes");
     p->name[0] = '\0';
     p->p106_dc = 0;
-    p->tol = 0;
+    p->tol = TOL_DEFAULT_DC;
     p->tol_is_pct = 0;
+    p->settle_ramp_ms = SETTLE_RAMP_MS;
+    p->settle_hold_ms = SETTLE_HOLD_MS;
     p->n_steps = 0;
     p->err_line = 0;
 
@@ -617,19 +677,19 @@ bool profile_parse(const char *text, uint32_t len, struct profile *p)
 
 /* Log helpers: log_printf has no %f, so 0.1 C and ms print as whole.fraction. */
 
-static const char *sign_of(int16_t dc)
+static const char *sign_of(int32_t dc)
 {
     return dc < 0 ? "-" : "";
 }
 
-static unsigned whole_of(int16_t dc)
+static unsigned whole_of(int32_t dc)
 {
-    return (unsigned)(dc < 0 ? -(int32_t)dc : dc) / 10;
+    return (unsigned)(dc < 0 ? -dc : dc) / 10;
 }
 
-static unsigned frac_of(int16_t dc)
+static unsigned frac_of(int32_t dc)
 {
-    return (unsigned)(dc < 0 ? -(int32_t)dc : dc) % 10;
+    return (unsigned)(dc < 0 ? -dc : dc) % 10;
 }
 
 #define C_FMT   "%s%u.%u"
@@ -655,25 +715,84 @@ static uint64_t step_duration_ms(const struct profile_step *s, int16_t from_dc)
     }
 }
 
+/* The tolerance of the waits at this target, 0.1 C: a percent of the target, but never under 1.0 C. */
+static int32_t tolerance_dc(const struct profile *p, int16_t target_dc)
+{
+    int32_t tol = p->tol;
+
+    if (p->tol_is_pct) {
+        int32_t t = target_dc < 0 ? -(int32_t)target_dc : target_dc;
+
+        tol = t * tol / 1000;                       /* tol is in 0.1 %, t in 0.1 C */
+        if (tol < TOL_PCT_MIN_DC)
+            tol = TOL_PCT_MIN_DC;
+    }
+    return tol;
+}
+
+static bool in_tolerance(int16_t measured_dc, int16_t target_dc, int32_t tol)
+{
+    int32_t err = (int32_t)measured_dc - target_dc;
+
+    return (err < 0 ? -err : err) <= tol;
+}
+
+/* What a waiting step waits for, after the body of its line in the log; a step that waits for nothing says so. */
+static void log_wait(const struct profile_run *run, uint32_t settle_ms, int32_t tol)
+{
+    if (!run->waits) {
+        log_printf(", by time\n");
+        return;
+    }
+    log_printf(", +-" C_FMT " C for " S_FMT " s, limit " S_FMT " s\n", C_ARG(tol), S_ARG(settle_ms),
+               S_ARG(run->limit_ms));
+}
+
 /* Begin step run->idx, which starts at run->t0_ms from run->from_dc; fan, beep and LED take effect here. */
-static void begin_step(struct profile_run *run)
+static void begin_step(struct profile_run *run, int16_t measured_dc)
 {
     const struct profile_step *s = &run->prof->step[run->idx];
     uint64_t dur = step_duration_ms(s, run->from_dc);
+    int32_t tol = tolerance_dc(run->prof, s->target_dc);
+    uint32_t settle_ms = s->kind == PROFILE_HOLD ? run->prof->settle_hold_ms : run->prof->settle_ramp_ms;
+    uint64_t limit;
 
     /* After a K201 wait a rate ramp starts lower than profile_start planned and may last longer. */
     run->dur_ms = dur > UINT32_MAX ? UINT32_MAX : (uint32_t)dur;
+    /* Nothing heats the plate down: a line that begins with the plate so far above its target that only
+     * cooling could get there walks by time, as every step did before the waits existed, and no limit can
+     * stop the profile on it. That distance is the tolerance plus DOWN_MARGIN_DC, because the tolerance
+     * alone is the size of the overshoot a ramp leaves at a line boundary (+2.0 C measured against a
+     * tolerance of 2.0 C), and a tenth of a degree must not decide it. The first step of the line decides
+     * for the whole line: a K107 is a jump and a hold of one line, both with the same target, and the jump
+     * leaves the hold a plate that still carries the ramp's overshoot. A line must therefore never put a
+     * step that sets no setpoint ahead of one that does: fan, beep and LED carry target_dc 0 and a K201
+     * carries its threshold, so such a step would decide for the whole line. None does today: K203 makes
+     * one setpoint step, K107 two with the same target, and the rest make a single step on a line of
+     * their own. */
+    if (run->idx == 0 || run->prof->step[run->idx - 1].line != s->line)
+        run->line_waits = run->heating && (int32_t)measured_dc - s->target_dc <= tol + DOWN_MARGIN_DC;
+    run->waits = run->line_waits && sets_setpoint(s->kind);
+    limit = (uint64_t)run->dur_ms + STEP_LIMIT_MS + settle_ms;
+    run->limit_ms = limit > UINT32_MAX ? UINT32_MAX : (uint32_t)limit;
+    run->settling = false;
+    run->holding = false;
+    run->left_ms = 0;
+    run->phase = PROFILE_PHASE_MOVE;
     log_printf("step %u/%u line %u: ", (unsigned)run->idx + 1, (unsigned)run->prof->n_steps, (unsigned)s->line);
     switch (s->kind) {
     case PROFILE_RAMP_RATE:
     case PROFILE_RAMP_TIME:
-        log_printf("K203 " C_FMT "->" C_FMT " C in " S_FMT " s\n", C_ARG(run->from_dc), C_ARG(s->target_dc), S_ARG(run->dur_ms));
+        log_printf("K203 " C_FMT "->" C_FMT " C in " S_FMT " s", C_ARG(run->from_dc), C_ARG(s->target_dc), S_ARG(run->dur_ms));
+        log_wait(run, settle_ms, tol);
         break;
     case PROFILE_JUMP:
-        log_printf("jump " C_FMT "->" C_FMT " C\n", C_ARG(run->from_dc), C_ARG(s->target_dc));
+        log_printf("jump " C_FMT "->" C_FMT " C", C_ARG(run->from_dc), C_ARG(s->target_dc));
+        log_wait(run, settle_ms, tol);
         break;
     case PROFILE_HOLD:
-        log_printf("K107 hold " C_FMT " C for " S_FMT " s\n", C_ARG(s->target_dc), S_ARG(run->dur_ms));
+        log_printf("K107 hold " C_FMT " C for " S_FMT " s", C_ARG(s->target_dc), S_ARG(run->dur_ms));
+        log_wait(run, settle_ms, tol);
         break;
     case PROFILE_WAIT:
         log_printf("wait until <= " C_FMT " C\n", C_ARG(s->target_dc));
@@ -695,8 +814,8 @@ static void begin_step(struct profile_run *run)
     }
 }
 
-uint16_t profile_start(struct profile_run *run, const struct profile *p,
-                       int16_t min_dc, int16_t max_dc, int16_t start_dc, uint32_t now_ms)
+uint16_t profile_start(struct profile_run *run, const struct profile *p, int16_t min_dc, int16_t max_dc,
+                       int16_t start_dc, bool heating, uint32_t now_ms)
 {
     int16_t hi = max_dc;
     int16_t from = start_dc;
@@ -721,18 +840,153 @@ uint16_t profile_start(struct profile_run *run, const struct profile *p,
         if (has_target(s->kind))
             from = s->target_dc;
     }
-    log_printf("profile \"%s\" starts from " C_FMT " C, %u steps, %u s planned\n", p->name, C_ARG(start_dc),
-               (unsigned)p->n_steps, (unsigned)(total_ms / 1000));
+    log_printf("profile \"%s\" starts from " C_FMT " C, %u steps, %u s planned%s\n", p->name, C_ARG(start_dc),
+               (unsigned)p->n_steps, (unsigned)(total_ms / 1000),
+               heating ? ", waits for the temperature" : ", by time only");
 
     run->prof = p;
     run->idx = 0;
     run->t0_ms = now_ms;
     run->from_dc = start_dc;
+    run->line_waits = false;
     run->begun = false;
+    run->heating = heating;
+    run->waits = false;
+    run->limit_ms = 0;
+    run->settling = false;
+    run->holding = false;
+    run->left_ms = 0;
+    run->phase = PROFILE_PHASE_MOVE;
     run->fan_pct = 0;
     run->led[0] = run->led[1] = run->led[2] = 0;
     run->beeps = 0;
     return 0;
+}
+
+/* How a step ends its tick. */
+enum step_result {
+    STEP_RUNNING,
+    STEP_DONE,
+    STEP_TOO_SLOW,
+};
+
+/*
+ * A step that walks the setpoint (a ramp, a jump) or takes no time at all (fan, beep, LED). It ends
+ * when its planned time has passed, and when it waits also once the plate has stayed within the
+ * tolerance of the target for the ramp settle: Ukuetis handle_k203_tick. Only a drop below the
+ * tolerance starts that settle again, an overshoot above it does not.
+ */
+static enum step_result tick_move(struct profile_run *run, uint32_t now_ms, int16_t measured_dc, int16_t *setpoint_dc)
+{
+    const struct profile_step *s = &run->prof->step[run->idx];
+    uint32_t elapsed = now_ms - run->t0_ms;
+    int32_t tol;
+
+    if (elapsed < run->dur_ms) {
+        if (s->kind == PROFILE_RAMP_RATE || s->kind == PROFILE_RAMP_TIME) {
+            int64_t delta = (int64_t)s->target_dc - run->from_dc;
+
+            *setpoint_dc = (int16_t)(run->from_dc + delta * elapsed / run->dur_ms);
+        } else {
+            *setpoint_dc = s->target_dc;
+        }
+        run->phase = PROFILE_PHASE_MOVE;
+        return STEP_RUNNING;
+    }
+    if (!run->waits) {
+        run->t0_ms += run->dur_ms;                  /* the next step starts where this one planned to end */
+        return STEP_DONE;
+    }
+    *setpoint_dc = s->target_dc;
+    tol = tolerance_dc(run->prof, s->target_dc);
+    if (!run->settling) {
+        if (in_tolerance(measured_dc, s->target_dc, tol)) {
+            run->settling = true;
+            run->settle0_ms = now_ms;
+            log_printf("step %u at " C_FMT " C, settling\n", (unsigned)run->idx + 1, C_ARG(measured_dc));
+        }
+    } else if (measured_dc < s->target_dc - tol) {
+        run->settling = false;
+        log_printf("step %u fell to " C_FMT " C, settle again\n", (unsigned)run->idx + 1, C_ARG(measured_dc));
+    }
+    if (run->settling && now_ms - run->settle0_ms >= run->prof->settle_ramp_ms) {
+        run->t0_ms = now_ms;
+        return STEP_DONE;
+    }
+    if (elapsed >= run->limit_ms)
+        return STEP_TOO_SLOW;
+    if (run->settling) {
+        run->phase = PROFILE_PHASE_SETTLE;
+        run->left_ms = run->prof->settle_ramp_ms - (now_ms - run->settle0_ms);
+    } else {
+        run->phase = PROFILE_PHASE_REACH;
+        run->left_ms = run->limit_ms - elapsed;
+    }
+    return STEP_RUNNING;
+}
+
+/*
+ * A hold. When it waits, the plate must stay within the tolerance for the hold settle before its
+ * time starts counting, and leaving the tolerance either way before that settle is over starts the
+ * settle again; once the time counts it keeps counting: Ukuetis handle_k107_tick. The limit guards
+ * that wait only, so a hold that has begun counting always gets its whole time.
+ */
+static enum step_result tick_hold(struct profile_run *run, uint32_t now_ms, int16_t measured_dc, int16_t *setpoint_dc)
+{
+    const struct profile_step *s = &run->prof->step[run->idx];
+    uint32_t elapsed = now_ms - run->t0_ms;
+
+    *setpoint_dc = s->target_dc;
+    if (!run->waits) {
+        if (elapsed >= run->dur_ms) {
+            run->t0_ms += run->dur_ms;
+            return STEP_DONE;
+        }
+        run->phase = PROFILE_PHASE_HOLD;
+        run->left_ms = run->dur_ms - elapsed;
+        return STEP_RUNNING;
+    }
+    if (!run->holding) {
+        int32_t tol = tolerance_dc(run->prof, s->target_dc);
+        bool inside = in_tolerance(measured_dc, s->target_dc, tol);
+
+        if (!run->settling && inside) {
+            run->settling = true;
+            run->settle0_ms = now_ms;
+            log_printf("step %u at " C_FMT " C, settling\n", (unsigned)run->idx + 1, C_ARG(measured_dc));
+        } else if (run->settling && !inside) {
+            run->settling = false;
+            log_printf("step %u left the tolerance at " C_FMT " C, settle again\n", (unsigned)run->idx + 1,
+                       C_ARG(measured_dc));
+        }
+        if (run->settling && now_ms - run->settle0_ms >= run->prof->settle_hold_ms) {
+            run->holding = true;
+            run->hold0_ms = now_ms;
+            log_printf("step %u holds " C_FMT " C for " S_FMT " s from " C_FMT " C\n", (unsigned)run->idx + 1,
+                       C_ARG(s->target_dc), S_ARG(run->dur_ms), C_ARG(measured_dc));
+        }
+    }
+    if (run->holding) {
+        uint32_t held = now_ms - run->hold0_ms;
+
+        if (held >= run->dur_ms) {
+            run->t0_ms = now_ms;
+            return STEP_DONE;
+        }
+        run->phase = PROFILE_PHASE_HOLD;
+        run->left_ms = run->dur_ms - held;
+        return STEP_RUNNING;
+    }
+    if (elapsed >= run->limit_ms)
+        return STEP_TOO_SLOW;
+    if (run->settling) {
+        run->phase = PROFILE_PHASE_SETTLE;
+        run->left_ms = run->prof->settle_hold_ms - (now_ms - run->settle0_ms);
+    } else {
+        run->phase = PROFILE_PHASE_REACH;
+        run->left_ms = run->limit_ms - elapsed;
+    }
+    return STEP_RUNNING;
 }
 
 enum profile_state profile_tick(struct profile_run *run, uint32_t now_ms, int16_t measured_dc, int16_t *setpoint_dc)
@@ -740,17 +994,17 @@ enum profile_state profile_tick(struct profile_run *run, uint32_t now_ms, int16_
     const struct profile *p = run->prof;
 
     run->beeps = 0;
-    /* A late tick may span several steps; each one starts where the previous one ended, so the
-     * delay does not accumulate. Fan, beep and LED steps last no time and are passed in the same tick. */
+    /* A late tick may span several steps; one that ends on time starts the next where it ended, so
+     * the delay does not accumulate. Fan, beep and LED steps last no time and are passed in the same tick. */
     while (run->idx < p->n_steps) {
         const struct profile_step *s = &p->step[run->idx];
 
         if (!run->begun) {
-            begin_step(run);
+            begin_step(run, measured_dc);
             run->begun = true;
         }
         if (s->kind == PROFILE_WAIT) {
-            if (measured_dc > s->target_dc) {
+            if (measured_dc > s->target_dc) {       /* cooling at the heater's own pace: no limit */
                 *setpoint_dc = PROFILE_SETPOINT_OFF;
                 return PROFILE_RUNNING;
             }
@@ -758,19 +1012,20 @@ enum profile_state profile_tick(struct profile_run *run, uint32_t now_ms, int16_
             run->t0_ms = now_ms;
             run->from_dc = measured_dc;
         } else {
-            uint32_t elapsed = now_ms - run->t0_ms;
+            enum step_result r = s->kind == PROFILE_HOLD ? tick_hold(run, now_ms, measured_dc, setpoint_dc)
+                                                         : tick_move(run, now_ms, measured_dc, setpoint_dc);
 
-            if (elapsed < run->dur_ms) {
-                if (s->kind == PROFILE_RAMP_RATE || s->kind == PROFILE_RAMP_TIME) {
-                    int64_t delta = (int64_t)s->target_dc - run->from_dc;
-
-                    *setpoint_dc = (int16_t)(run->from_dc + delta * elapsed / run->dur_ms);
-                } else {
-                    *setpoint_dc = s->target_dc;
-                }
+            if (r == STEP_RUNNING)
                 return PROFILE_RUNNING;
+            if (r == STEP_TOO_SLOW) {
+                log_printf("step %u too slow: " C_FMT " C, target " C_FMT " C, " S_FMT " s\n", (unsigned)run->idx + 1,
+                           C_ARG(measured_dc), C_ARG(s->target_dc), S_ARG(now_ms - run->t0_ms));
+                run->fan_pct = 0;
+                run->led[0] = run->led[1] = run->led[2] = 0;
+                run->beeps = 1;
+                *setpoint_dc = PROFILE_SETPOINT_OFF;
+                return PROFILE_TOO_SLOW;
             }
-            run->t0_ms += run->dur_ms;
             if (sets_setpoint(s->kind))
                 run->from_dc = s->target_dc;
         }
