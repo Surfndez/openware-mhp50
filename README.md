@@ -3,16 +3,20 @@
 Open firmware for the Miniware MHP50 mini hot plate (CH32F208WBU6). The stock firmware is taken apart in
 `docs/mhp50.md`; the goal and the owner's decisions are in `docs/SPEC.md`.
 
-Right now the repository holds a permanent USB loader and an application that does everything but heat. It identifies
-the module in the socket (the plates by their 1-Wire EEPROM, the iron adapters by PA3) and reads the temperatures by
-the stock formulas. Any module works in one of two modes: a constant temperature set with the buttons (A and B, 5 °C
-a press), or a G-code profile picked from the files on the plate's USB disk; a long A changes the mode, a long B starts
-and stops. A profile walks the setpoint by time and drives the fan (`M200`, never below the stock curve), the RGB LED
-(`M150`) and the buzzer (`K150`). To the computer the application is the stock USB disk `MHP50_APP` (the same volume in
-the plate's external flash), where the profiles go. It keeps a crash record and writes what the screen shows into a
-log. Both show up on USB as 1209:0003; `tools/mhp50.py` talks to them (`info`, `flash`, `log`, `fault`, `press`,
-memory and W25Q64 reads). The loader is installed once through the stock Miniware DFU disk at 0x08010000; after that
-the application (0x08012000) is flashed over USB with `make flash`, without any button.
+Right now the repository holds a permanent USB loader and an application. It identifies the module in the socket (the
+plates by their 1-Wire EEPROM, the iron adapters by PA3) and reads the temperatures by the stock formulas. Any module
+works in one of two modes: a constant temperature set with the buttons (A and B, 5 °C a press), or a G-code profile
+picked from the files on the plate's USB disk; a long A changes the mode, a long B starts and stops. A profile walks
+the setpoint by time and drives the fan (`M200`, never below the stock curve), the RGB LED (`M150`) and the buzzer
+(`K150`). The plates heat in both modes with the stock's heater and regulator, from the DC jack only (8 V or more);
+the iron adapters do not heat yet. The stock's protections stop the heating: no plate (the thermocouple open, or the
+heater resistance outside 2–7 Ω), the plate tilted over 30°, the module body above 80 °C, the input below 8 V (or a
+dip below 4.5 V); the stock's time limit in constant temperature is left out on purpose, it heats until stopped. To
+the computer the application is the stock USB disk `MHP50_APP` (the same volume in the plate's external flash), where
+the profiles go. It keeps a crash record and writes what the screen shows into a log. Both show up on USB as
+1209:0003; `tools/mhp50.py` talks to them (`info`, `flash`, `log`, `fault`, `press`, memory and W25Q64 reads). The
+loader is installed once through the stock Miniware DFU disk at 0x08010000; after that the application (0x08012000)
+is flashed over USB with `make flash`, without any button.
 
 ## Build
 
