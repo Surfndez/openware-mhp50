@@ -16,17 +16,21 @@
   `noinit.boot_magic`, после сброса сторожем и без годного приложения, иначе прыгает в приложение; USB 1209:0003,
   запросы INFO, READ, ERASE, WRITE, RESET, CLEAR_FAULT; пишет только 0x08012000–0x08052FFF
 - `fw/app/` — приложение с 0x08012000: лог, запись падения в noinit и сброс в загрузчик, запросы INFO, READ, RESET,
-  SPI_READ (W25Q64), CLEAR_FAULT; экран ST7735 и подсветка (`lcd.c`), АЦП (`adc.c`), опознание модуля по 1-Wire PB12
+  SPI_READ (W25Q64), CLEAR_FAULT, BUTTON; экран ST7735 и подсветка (`lcd.c`), АЦП (`adc.c`), опознание модуля по 1-Wire PB12
   (только чтение) или PA3 и температуры по формулам стока (`module.c`), шрифт (`fonts.c`, генерируется `make fonts`);
   профили G-code и их прогон по времени (`profile.c`); USB-диск, как в стоке (`msc.c`: SCSI по bulk EP82/EP03, том
   W25Q64 0x400000–0x5FFFFF, запись только туда, блоками по 4 КБ из главного цикла), чтение тома через FatFs и разбор
-  каждого `.gcode` в лог (`disk.c`, настройки FatFs — `ffconf.h`, замена libc — `string.c`); вентилятор (`fan.c`),
-  RGB-светодиод (`led.c`), кнопки (`buttons.c`) — драйверы, пока не подключены
+  каждого `.gcode` в лог и список до 16 файлов (`disk.c`, настройки FatFs — `ffconf.h`, замена libc — `string.c`);
+  вентилятор (`fan.c`), RGB-светодиод (`led.c`), кнопки (`buttons.c`; запрос USB `press` их нажимает). Рабочий экран
+  и кнопки — `main.c`: любой модуль работает в одном из двух режимов, «постоянная температура» (кнопки) или профиль
+  из файла диска; старт и стоп, ход профиля по времени, вентилятор = max(M200, кривая NTC стока), M150 — светодиод,
+  K150 — зуммер; экран из шести строк пишется в лог при изменении. Нагрева нет
 - Выводы, которые трогает прошивка: PA2, PA3, PC3, PC5, PB0 (АЦП), PA4–PA7, PA8 (подсветка), PA11/PA12, PB12 (1-Wire,
-  только чтение), PB14, PD5, PD6 (зуммер PB8 — `beep()`, сейчас не вызывается); не трогает PB1, PB13, PD4 (нагрев), PC6/PC7, PC0–PC2, PA1
+  только чтение), PB14, PD5, PD6, PA1 (вентилятор, ШИМ) и PA0 (тахометр), PB15 (светодиод), PC8/PC9 (кнопки A/B), PB8
+  (зуммер, `beep()` из K150); не трогает PB1, PB13, PD4 (нагрев), PC6/PC7, PC0–PC2
 - `tools/mhp50.py` — клиент (pyusb): `info`, `read`, `spi-read`, `dump`, `flash`, `reset [--loader]`, `log [-f]`,
-  `fault [--clear]`; `tools/dfu.sh` — копирует HEX на диск `MHP50_DFU` и печатает, во что загрузчик его
-  переименовал; `tools/mkhex.py` — HEX от objcopy в форму родного файла (записи по 16 байт в выровненных
+  `fault [--clear]`, `press a|b [--long]`; `tools/dfu.sh` — копирует HEX на диск `MHP50_DFU` и печатает, во что
+  загрузчик его переименовал; `tools/mkhex.py` — HEX от objcopy в форму родного файла (записи по 16 байт в выровненных
   строках, типы 04 и 05, CRLF)
 - `vendor/fatfs/` — FatFs R0.16 (ChaN, своя открытая лицензия, `LICENSE.txt`) без изменений, в git
 - `vendor/fonts/` — Terminus `ter-u12b.bdf` (SIL OFL, `Terminus-OFL.TXT`), из него `tools/mkfont.py` делает
@@ -40,7 +44,8 @@
   таблицы имён функций для Ghidra;
   их выходы (`out*/`), образы (`bin/`), проекты Ghidra (`ghidra/`) и справочники (`ref/`, `web/`) в git не входят
 - `Makefile` — `make help`; сборка `make loader`, `make app`; на плитке через стенд `make install` (один раз, с A),
-  `make flash`, `make info`, `make log`, `make log-follow`, `make fault`, `make dump`, `make stock`
+  `make flash`, `make info`, `make log`, `make log-follow`, `make fault`, `make press BUTTON=a|b [LONG=1]`,
+  `make dump`, `make stock`
 - `local.mk` — настройки этой копии, в git не входит: `BENCH_HOST = root@10.31.41.232` (ВМ 302 на acetone.lc,
   плитка на порту 3-3, `usb4`) и `CROSS = /opt/homebrew/bin/arm-none-eabi-`; без него цели запускают инструменты на
   этом компьютере. В новом рабочем дереве скопировать `local.mk` из основного

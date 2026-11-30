@@ -3,12 +3,14 @@
 Open firmware for the Miniware MHP50 mini hot plate (CH32F208WBU6). The stock firmware is taken apart in
 `docs/mhp50.md`; the goal and the owner's decisions are in `docs/SPEC.md`.
 
-Right now the repository holds a permanent USB loader and an application that identifies the module in the socket
-(the plates by their 1-Wire EEPROM, the iron adapters by PA3), reads the temperatures, the input voltage and the MCU
-by the stock formulas and shows them on the screen and in a log; it keeps a crash record and does not heat yet. To
-the computer the application is also the stock USB disk `MHP50_APP` (the same volume in the plate's external flash);
-G-code heating profiles copied onto it are read and checked by the firmware. Both
-show up on USB as 1209:0003; `tools/mhp50.py` talks to them (`info`, `flash`, `log`, `fault`,
+Right now the repository holds a permanent USB loader and an application that does everything but heat. It identifies
+the module in the socket (the plates by their 1-Wire EEPROM, the iron adapters by PA3) and reads the temperatures by
+the stock formulas. Any module works in one of two modes: a constant temperature set with the buttons (A and B, 5 °C
+a press), or a G-code profile picked from the files on the plate's USB disk; a long A changes the mode, a long B starts
+and stops. A profile walks the setpoint by time and drives the fan (`M200`, never below the stock curve), the RGB LED
+(`M150`) and the buzzer (`K150`). To the computer the application is the stock USB disk `MHP50_APP` (the same volume in
+the plate's external flash), where the profiles go. It keeps a crash record and writes what the screen shows into a
+log. Both show up on USB as 1209:0003; `tools/mhp50.py` talks to them (`info`, `flash`, `log`, `fault`, `press`,
 memory and W25Q64 reads). The loader is installed once through the stock Miniware DFU disk at 0x08010000; after that
 the application (0x08012000) is flashed over USB with `make flash`, without any button.
 
@@ -38,6 +40,7 @@ make flash      # build the app and flash it over USB through the loader
 make info       # loader or app, build id
 make log        # the application log kept in RAM (make log-follow keeps following it)
 make fault      # the recorded crash of the application, if any
+make press BUTTON=a LONG=1   # press a button of the plate over USB, here a long A
 make dump       # bootloader, option bytes, UID and W25Q64 into vendor/miniware/dump/ (the app must run)
 make stock      # plate plugged in with A held: the stock APP V3.02 and UI V2.01 back
 ```
