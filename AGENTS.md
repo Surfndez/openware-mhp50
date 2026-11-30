@@ -82,4 +82,6 @@
   английском. Отчёты пользователю в чате — на русском.
 - Повторяющиеся действия — через `make`-таргеты.
 - Ветка по умолчанию — `main`.
+- Задачи — ишью в Gitea: https://gitea.vvzvlad.xyz/projects/openware-mhp50/issues (код выложен на
+  github.com/vvzvlad/openware-mhp50).
 - Страницы и файлы владельцу — артефактами hqc: файл в `.hqc/out/`, показ через `hqc_attach`.
