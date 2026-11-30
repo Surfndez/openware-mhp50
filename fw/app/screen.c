@@ -1,0 +1,329 @@
+/*
+ * The screens of docs/UI.md 5. One call draws one screen out of the structure of screen.h, through the primitives of
+ * lcd.c: the zones of docs/UI.md 2 tile the glass, so every pixel of the screen is written and nothing of the screen
+ * before is left behind. The only pixels no zone claims are the two rows between a press icon and its word, which
+ * nothing ever draws into.
+ *
+ * All the words this file knows are the labels of the buttons (docs/UI.md 3) and the setpoint line; the title and
+ * the message come in ready, because what they say is the application's decision.
+ */
+
+#include "screen.h"
+
+#include "fonts.h"
+#include "lcd.h"
+
+/* The zones of docs/UI.md 2. */
+#define BAR_X               2u                              /* title and message: 156 x 12, 26 characters */
+#define BAR_W               156u
+#define BAR_H               12u
+#define TITLE_Y             0u
+#define MSG_Y               68u
+#define ZONE_Y              12u                             /* everything between the two bars */
+#define ZONE_H              56u
+#define COL_TAP_L           2u                              /* tap outermost, hold inside it, mirrored on the right */
+#define COL_HOLD_L          16u
+#define COL_HOLD_R          132u
+#define COL_TAP_R           146u
+#define LABEL_Y             (ZONE_Y + LCD_ICON_BOX + 2u)    /* the icon, two blank rows, then the turned word */
+#define LABEL_H             42u                             /* 7 characters of 6 pixels */
+#define SEP_L               29u
+#define SEP_R               129u
+#define SEP_W               2u
+#define FIELD_X             32u                             /* the field: 96 x 56 */
+#define FIELD_W             96u
+#define ROW_W               94u                             /* a row of a list: 94 x 12, 15 characters */
+#define ROW_H               12u
+#define SCROLL_X            126u
+#define SCROLL_W            2u
+#define SCROLL_H            48u
+#define TEXT_W              6u                              /* one character of the text font */
+#define TEXT_H              12u
+
+/*
+ * The big temperature: its box starts at the top of the field, and Terminus Bold 32 is drawn as its author drew it,
+ * 13 x 20 of ink in a cell 16 x 32 (docs/SPEC.md 1), which puts the ink in the middle of the 32 rows docs/UI.md 2
+ * gives the number. The C goes right after it, at the top of the number as docs/UI.md 2 places it.
+ */
+#define BIG_Y               ZONE_Y
+#define BIG_ADV             16u
+#define UNIT_Y              16u
+
+/* The setpoint line of manual heating, and the chart under the number (docs/UI.md 4): curves, then the time axis. */
+#define LINE2_Y             48u
+#define CHART_Y             46u
+#define CHART_H             21u                             /* y 46-66; the axis is the row below them */
+#define CHART_AXIS_Y        67u
+
+/* The length of a string, and its characters, without the C library. */
+static unsigned str_len(const char *s)
+{
+    unsigned n = 0;
+
+    while (s != 0 && s[n] != '\0') {
+        n++;
+    }
+    return n;
+}
+
+/* v in decimal at p; the end of what was written. */
+static char *put_int(char *p, int v)
+{
+    char digits[6];
+    unsigned n = 0;
+    unsigned u = v < 0 ? (unsigned)-v : (unsigned)v;
+
+    if (v < 0) {
+        *p++ = '-';
+    }
+    do {
+        digits[n++] = (char)('0' + u % 10u);
+        u /= 10u;
+    } while (u != 0 && n < sizeof digits);
+    while (n-- != 0) {
+        *p++ = digits[n];
+    }
+    return p;
+}
+
+/* 0.1 C to whole degrees, to the nearest: the screen carries no tenths (docs/UI.md 2). */
+static int whole_c(int16_t dc)
+{
+    return dc >= 0 ? (dc + 5) / 10 : -((-dc + 5) / 10);
+}
+
+/* One bar of 26 characters: the left text, cut where the right text begins, and the right text against the edge. */
+static void bar(unsigned y, const char *left, const char *right, uint16_t color)
+{
+    char line[SCREEN_BAR_CHARS + 1u];
+    unsigned rl = str_len(right);
+    unsigned room;
+
+    left = left != 0 ? left : "";
+    if (rl > SCREEN_BAR_CHARS) {
+        rl = SCREEN_BAR_CHARS;
+    }
+    room = SCREEN_BAR_CHARS - rl - (rl != 0 ? 1u : 0u);     /* a blank between the two parts */
+    for (unsigned i = 0; i < SCREEN_BAR_CHARS; i++) {
+        line[i] = ' ';
+    }
+    line[SCREEN_BAR_CHARS] = '\0';
+    for (unsigned i = 0; i < room && left[i] != '\0'; i++) {
+        line[i] = left[i];
+    }
+    for (unsigned i = 0; i < rl; i++) {
+        line[SCREEN_BAR_CHARS - rl + i] = right[i];
+    }
+    lcd_text_at(BAR_X, y, BAR_W, BAR_H, &font_ter12b, line, color, LCD_BLACK);
+}
+
+/*
+ * docs/UI.md 6: what the four presses do on this screen, NULL where a press does nothing. The order is the order of
+ * the columns across the screen: left tap, left hold, right hold, right tap.
+ */
+static void labels(const struct screen *s, const char *out[4])
+{
+    const char *start = s->can_start ? "start" : 0;
+
+    out[0] = out[1] = out[2] = out[3] = 0;
+    switch (s->id) {
+    case SCREEN_LIST:
+        if (s->n_rows > 1u) {                               /* one row: nothing to move through */
+            out[0] = "up";
+            out[3] = "down";
+        }
+        if (s->sel == 0) {                                  /* row 0 is manual heating: the hold opens its setpoint */
+            out[1] = "set";
+        } else if (s->sel > 0 && s->sel < (int)s->n_rows && !s->rows[s->sel].bad) {
+            out[1] = "steps";
+        }
+        out[2] = start;
+        break;
+    case SCREEN_MANUAL:
+        out[0] = "colder";
+        out[3] = "hotter";
+        out[1] = s->running ? 0 : "back";                   /* no leaving a run for the list */
+        out[2] = s->running ? "stop" : start;
+        break;
+    case SCREEN_STEPS:
+        out[0] = "up";
+        out[3] = "down";
+        out[1] = "back";
+        out[2] = s->running ? "stop" : start;
+        break;
+    case SCREEN_RUN:
+        out[0] = "steps";
+        out[2] = "stop";
+        break;
+    case SCREEN_END:
+        out[0] = "back";                                    /* any tap goes back to the list */
+        out[3] = "back";
+        break;
+    }
+}
+
+/* One label column: the press icon, then the word turned clockwise under it. A press that does nothing gets black. */
+static void label_column(unsigned x, bool hold, const char *word)
+{
+    if (word == 0) {
+        lcd_fill(x, ZONE_Y, LCD_ICON_BOX, ZONE_H, LCD_BLACK);
+        return;
+    }
+    lcd_icon(x, ZONE_Y, hold, LCD_GREY, LCD_BLACK);
+    lcd_text_rot90(x, LABEL_Y, LCD_ICON_BOX, LABEL_H, &font_ter12b, word, LCD_WHITE, LCD_BLACK);
+}
+
+/*
+ * The big temperature, centred in the field, and the C after it; h rows of the field from its top are written, which
+ * is everything above whatever comes below the number. Dashes when there is nothing to measure (docs/UI.md 5).
+ */
+static void field_big(const struct screen *s, unsigned h)
+{
+    char text[6];
+    unsigned digits, w, x;
+    uint16_t color = LCD_WHITE;
+
+    if (s->plate_known) {
+        digits = (unsigned)(put_int(text, whole_c(s->plate_dc)) - text);
+        if (s->plate_dc > SCREEN_HOT_DC) {
+            color = LCD_RED;
+        }
+    } else {
+        text[0] = text[1] = '-';
+        digits = 2u;
+    }
+    text[digits] = '\0';
+    w = digits * BIG_ADV + (s->plate_known ? TEXT_W : 0u);  /* the C sits in the width of the number */
+    if (w > FIELD_W) {
+        w = FIELD_W;
+    }
+    x = FIELD_X + (FIELD_W - w) / 2u;
+    lcd_fill(FIELD_X, BIG_Y, x - FIELD_X, h, LCD_BLACK);
+    lcd_text_at(x, BIG_Y, FIELD_X + FIELD_W - x, h, &font_ter32b, text, color, LCD_BLACK);
+    if (s->plate_known) {
+        lcd_text_at(x + digits * BIG_ADV, UNIT_Y, TEXT_W, TEXT_H, &font_ter12b, "C", color, LCD_BLACK);
+    }
+}
+
+/* Under the number of manual heating standing: where it is told to go, light blue, centred (docs/UI.md 5). */
+static void field_set(const struct screen *s)
+{
+    static const char lead[] = "set to ";
+    char text[16];
+    char *p = text;
+    unsigned w, x;
+
+    for (unsigned i = 0; i < sizeof lead - 1u; i++) {
+        *p++ = lead[i];
+    }
+    p = put_int(p, whole_c(s->set_dc));
+    *p++ = 'C';
+    *p = '\0';
+    w = (unsigned)(p - text) * TEXT_W;
+    if (w > FIELD_W) {
+        w = FIELD_W;
+    }
+    x = FIELD_X + (FIELD_W - w) / 2u;
+    lcd_fill(FIELD_X, LINE2_Y, x - FIELD_X, ZONE_Y + ZONE_H - LINE2_Y, LCD_BLACK);
+    lcd_text_at(x, LINE2_Y, FIELD_X + FIELD_W - x, ZONE_Y + ZONE_H - LINE2_Y, &font_ter12b, text,
+                LCD_CYAN, LCD_BLACK);
+}
+
+/* The pixel row of a temperature on the chart's axis: above the top or below the bottom it sits on the edge row. */
+static unsigned chart_row(const struct screen_chart *c, int v)
+{
+    int span = c->hi - c->lo;
+
+    if (span <= 0 || v >= c->hi) {
+        return CHART_Y;
+    }
+    if (v <= c->lo) {
+        return CHART_Y + CHART_H - 1u;
+    }
+    return CHART_Y + CHART_H - 1u - (unsigned)(((v - c->lo) * (int)(CHART_H - 1u) + span / 2) / span);
+}
+
+/*
+ * The chart of docs/UI.md 4: the plan as a dotted light blue line, drawn in full from the first second, the measured
+ * line solid white over it, and the grey time axis under them. A column of either curve is the run from this
+ * sample's row to the next one's, so the line is unbroken wherever it climbs faster than a pixel a column.
+ */
+static void field_chart(const struct screen_chart *c)
+{
+    unsigned n = c->fact_n < SCREEN_CHART_COLS ? c->fact_n : SCREEN_CHART_COLS;
+    unsigned prev = 0;
+
+    lcd_fill(FIELD_X, CHART_Y, SCREEN_CHART_COLS, CHART_H, LCD_BLACK);
+    for (unsigned i = 0; c->plan != 0 && i < SCREEN_CHART_COLS; i++) {
+        unsigned y, next;
+
+        if (c->plan[i] == SCREEN_PLAN_NONE) {
+            continue;
+        }
+        y = chart_row(c, c->plan[i]);
+        next = i + 1u < SCREEN_CHART_COLS && c->plan[i + 1u] != SCREEN_PLAN_NONE ? chart_row(c, c->plan[i + 1u]) : y;
+        lcd_vline(FIELD_X + i, y, next, LCD_CYAN, true);
+    }
+    for (unsigned i = 0; i < n; i++) {
+        unsigned at = (c->fact_head + SCREEN_CHART_COLS - n + i) % SCREEN_CHART_COLS;
+        unsigned y = chart_row(c, c->fact[at]);
+
+        if (i == 0) {
+            lcd_fill(FIELD_X, y, 1u, 1u, LCD_WHITE);
+        } else {
+            lcd_vline(FIELD_X + i, prev, y, LCD_WHITE, false);
+        }
+        prev = y;
+    }
+    lcd_hline(FIELD_X, FIELD_X + SCREEN_CHART_COLS - 1u, CHART_AXIS_Y, LCD_GREY, false);
+}
+
+/* The rows of a list, the selected one inverted, and the scroll bar when there is more than a page (docs/UI.md 2). */
+static void field_rows(const struct screen *s)
+{
+    for (unsigned r = 0; r < SCREEN_ROWS_SEEN; r++) {
+        unsigned i = s->view + r;
+        bool there = i < s->n_rows;
+        bool bad = there && s->rows[i].bad;
+        bool sel = there && (int)i == s->sel;
+        uint16_t fg = sel ? LCD_BLACK : (bad ? LCD_RED : LCD_WHITE);
+        uint16_t bg = sel ? (bad ? LCD_RED : LCD_WHITE) : LCD_BLACK;
+
+        lcd_text_at(FIELD_X, ZONE_Y + r * ROW_H, ROW_W, ROW_H, &font_ter12b, there ? s->rows[i].text : "", fg, bg);
+    }
+    if (s->n_rows > SCREEN_ROWS_SEEN) {
+        unsigned thumb = (SCROLL_H * SCREEN_ROWS_SEEN + s->n_rows / 2u) / s->n_rows;
+        unsigned at = (SCROLL_H - thumb) * s->view / (s->n_rows - SCREEN_ROWS_SEEN);
+
+        lcd_fill(SCROLL_X, ZONE_Y, SCROLL_W, SCROLL_H, LCD_GREY);
+        lcd_fill(SCROLL_X, ZONE_Y + at, SCROLL_W, thumb, LCD_WHITE);
+    } else {
+        lcd_fill(SCROLL_X, ZONE_Y, SCROLL_W, SCROLL_H, LCD_BLACK);
+    }
+    /* The rows take 48 of the field's 56 rows of pixels; the rest of it is the field's own background. */
+    lcd_fill(FIELD_X, ZONE_Y + SCREEN_ROWS_SEEN * ROW_H, FIELD_W, ZONE_H - SCREEN_ROWS_SEEN * ROW_H, LCD_BLACK);
+}
+
+void screen_draw(const struct screen *s)
+{
+    const char *label[4];
+
+    bar(TITLE_Y, s->title, s->title_right, s->title_color);
+    labels(s, label);
+    label_column(COL_TAP_L, false, label[0]);
+    label_column(COL_HOLD_L, true, label[1]);
+    label_column(COL_HOLD_R, true, label[2]);
+    label_column(COL_TAP_R, false, label[3]);
+    lcd_fill(SEP_L, ZONE_Y, SEP_W, ZONE_H, LCD_GREY);
+    lcd_fill(SEP_R, ZONE_Y, SEP_W, ZONE_H, LCD_GREY);
+    if (s->id == SCREEN_LIST || s->id == SCREEN_STEPS) {
+        field_rows(s);
+    } else if (s->chart != 0) {
+        field_big(s, CHART_Y - BIG_Y);
+        field_chart(s->chart);
+    } else {
+        field_big(s, LINE2_Y - BIG_Y);
+        field_set(s);
+    }
+    bar(MSG_Y, s->msg, s->msg_right, s->msg_color);
+}
