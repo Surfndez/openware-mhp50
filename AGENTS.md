@@ -9,19 +9,26 @@
 - `docs/SPEC.md` — цель, решения владельца, проверенные факты, плитка владельца на стенде
 - `docs/mhp50.md` — разбор родной прошивки APP V3.02 / UI V2.01: MCU, карта флеша, загрузчик и DFU, выводы,
   микросхемы, питание, опознание модулей, температура, нагрев, регулятор, профили, защиты, BLE, что проверить
-- `fw/probe/` — пробник: образ с 0x08010000 для диска DFU загрузчика Miniware; при старте один писк (PB8),
-  затем USB 1209:0003, опрос EP0 без прерываний, запросы `probe.h`: INFO, READ (любой адрес), SPI_READ (W25Q64);
-  трогает только PA4–PA7, PA11/PA12, PB8, PB14
-- `tools/mhp50.py` — клиент пробника (pyusb): `info`, `read`, `spi-read`, `dump`; `tools/dfu.sh` — копирует HEX на
-  диск `MHP50_DFU` и печатает, во что загрузчик его переименовал; `tools/mkhex.py` — HEX от objcopy в форму
-  родного файла (записи по 16 байт в выровненных строках, типы 04 и 05, CRLF)
+- `fw/common/` — общее для загрузчика и приложения: старт, такт 96 МГц, выводы, USB (EP0 опросом, запросы
+  и карта памяти — `mhp50.h`), лог в noinit, запись флеша (стёртый флеш читается 0xE339E339, не 0xFF)
+- `fw/loader/` — свой загрузчик с 0x08010000 (8 КБ), ставится один раз через диск DFU Miniware; остаётся в себе по
+  `noinit.boot_magic`, после сброса сторожем и без годного приложения, иначе прыгает в приложение; USB 1209:0003,
+  запросы INFO, READ, ERASE, WRITE, RESET, CLEAR_FAULT; пишет только 0x08012000–0x08052FFF
+- `fw/app/` — приложение с 0x08012000: один писк, лог, запись падения в noinit и сброс в загрузчик, запросы
+  INFO, READ, RESET, SPI_READ (W25Q64), CLEAR_FAULT
+- Выводы, которые трогает прошивка: только PA4–PA7, PA11/PA12, PB8, PB14
+- `tools/mhp50.py` — клиент (pyusb): `info`, `read`, `spi-read`, `dump`, `flash`, `reset [--loader]`, `log [-f]`,
+  `fault [--clear]`; `tools/dfu.sh` — копирует HEX на диск `MHP50_DFU` и печатает, во что загрузчик его
+  переименовал; `tools/mkhex.py` — HEX от objcopy в форму родного файла (записи по 16 байт в выровненных
+  строках, типы 04 и 05, CRLF)
 - `vendor/wch/` — заголовки EVT WCH для CH32F20x без изменений (`-DCH32F20x_D8W`)
 - `vendor/miniware/` — родные прошивки Miniware в том виде, в каком скачаны; `dump/` — снятое с плитки пробником
 - `re/platform/`, `re/heating/`, `re/boot/` — скрипты разбора (платформа приложения; нагрев; загрузчик по дампу) и
   таблицы имён функций для Ghidra;
   их выходы (`out*/`), образы (`bin/`), проекты Ghidra (`ghidra/`) и справочники (`ref/`, `web/`) в git не входят
-- `Makefile` — `make help`; сборка `make probe`, на плитке через стенд `make install`, `make stock`, `make info`,
-  `make dump` (`BENCH_HOST`, по умолчанию root@10.31.41.232 — ВМ 302 на acetone.lc, плитка на порту 3-3, `usb4`)
+- `Makefile` — `make help`; сборка `make loader`, `make app`; на плитке через стенд `make install` (один раз, с A),
+  `make flash`, `make info`, `make log`, `make log-follow`, `make fault`, `make dump`, `make stock` (`BENCH_HOST`,
+  по умолчанию root@10.31.41.232 — ВМ 302 на acetone.lc, плитка на порту 3-3, `usb4`)
 
 ## Соглашения
 

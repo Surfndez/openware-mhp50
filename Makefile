@@ -1,4 +1,4 @@
-# MHP50 firmware: the probe image and the tool that reads the plate through it over USB.
+# MHP50 firmware: the permanent USB loader, the application, and flashing over USB.
 
 CROSS   := /opt/homebrew/bin/arm-none-eabi-
 CC      := $(CROSS)gcc
@@ -10,61 +10,78 @@ BENCH_HOST ?= root@10.31.41.232
 SSH        := /usr/bin/ssh -o BatchMode=yes
 REMOTE_DIR := /root/mhp50_fw
 
-BUILD := build/probe
+BUILD := build
 
-# Identifies one build of the probe: REQ_INFO reports it back.
+# Identifies one build of an image: REQ_INFO reports it back, the vector table carries it.
 IMAGE_ID := $(shell date +%s)
 
 # -DCH32F20x_D8W: the CH32F208 variant of the vendor header.
 CFLAGS := -mcpu=cortex-m3 -mthumb -Os -Wall -Wextra -ffreestanding -MMD -MP \
           -fno-unwind-tables -fno-asynchronous-unwind-tables \
           -ffunction-sections -fdata-sections \
-          -Ifw/probe -Ivendor/wch -DCH32F20x_D8W
+          -Ifw/common -Ivendor/wch -DCH32F20x_D8W
 
-PROBE_OBJ := $(addprefix $(BUILD)/,startup.o system.o board.o spi.o usb.o main.o)
+LOADER_OBJ := $(addprefix $(BUILD)/loader/,startup.o system.o board.o usb.o flash.o main.o)
+APP_OBJ    := $(addprefix $(BUILD)/app/,startup.o system.o board.o usb.o log.o spi.o fault.o main.o)
+
+LOADER_HEX := $(BUILD)/loader/mhp50_loader.hex
+APP_HEX    := $(BUILD)/app/mhp50_app.hex
 
 FORCE:
 
--include $(wildcard $(BUILD)/*.d)
+-include $(wildcard $(BUILD)/*/*.d)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help probe install stock bench-env info dump clean FORCE
+.PHONY: help loader app install stock bench-env flash info log log-follow fault dump clean FORCE
 
 help:
-	@echo "make probe   build $(BUILD)/probe.{elf,bin,hex}: the probe image for the Miniware DFU disk (flash 0x08010000-0x08052FFF)"
-	@echo "make install copy the probe onto the DFU disk of the plate (plugged in with A held) through $(BENCH_HOST)"
-	@echo "make stock   put the stock APP V3.02 and UI V2.01 back through the same DFU disk"
-	@echo "make info    print what the probe reports over USB, through $(BENCH_HOST) (BENCH_HOST=user@host to change)"
-	@echo "make dump    read the bootloader, the option bytes, the UID and the W25Q64 through the probe into vendor/miniware/dump/"
-	@echo "make clean   remove build output"
+	@echo "make loader     build $(LOADER_HEX): the loader (flash 0x08010000-0x08011FFF), in the form of the stock Miniware hex"
+	@echo "make app        build $(APP_HEX): the application (flash 0x08012000-0x08052FFF)"
+	@echo "make install    copy the loader onto the DFU disk of the plate (plugged in with A held) through $(BENCH_HOST); once"
+	@echo "make stock      put the stock APP V3.02 and UI V2.01 back through the same DFU disk"
+	@echo "make flash      build the app and flash it over USB through the loader, through $(BENCH_HOST) (BENCH_HOST=user@host to change)"
+	@echo "make info       print what the plate reports over USB (loader or app, build id)"
+	@echo "make log        print the application log kept in the plate RAM"
+	@echo "make log-follow follow the application log over USB (Ctrl-C to stop)"
+	@echo "make fault      print the recorded fault of the application, if any"
+	@echo "make dump       read the bootloader, the option bytes, the UID and the W25Q64 into vendor/miniware/dump/ (the app must run)"
+	@echo "make clean      remove build output"
 
-probe: $(BUILD)/probe.elf $(BUILD)/probe.bin $(BUILD)/probe.hex
-	@$(SIZE) $(BUILD)/probe.elf
+loader: $(LOADER_HEX)
+	@$(SIZE) $(BUILD)/loader/mhp50_loader.elf
 
-$(BUILD)/probe.elf: $(PROBE_OBJ) fw/probe/link.ld
-	$(CC) -mcpu=cortex-m3 -mthumb -nostdlib -T fw/probe/link.ld \
-	    -Wl,--gc-sections -Wl,-Map=$(BUILD)/probe.map $(PROBE_OBJ) -lgcc -o $@
+app: $(APP_HEX)
+	@$(SIZE) $(BUILD)/app/mhp50_app.elf
 
-$(BUILD)/probe.bin: $(BUILD)/probe.elf
-	$(OBJCOPY) -O binary $< $@
+# Every image builds its own object files from its own directory and fw/common.
+define image_rules
+$(BUILD)/$(1)/mhp50_$(1).elf: $$($(2)_OBJ) fw/$(1)/link.ld fw/common/image.ld
+	$$(CC) -mcpu=cortex-m3 -mthumb -nostdlib -Wl,-L,fw/common -T fw/$(1)/link.ld \
+	    -Wl,--gc-sections -Wl,-Map=$(BUILD)/$(1)/mhp50_$(1).map $$($(2)_OBJ) -lgcc -o $$@
+
+$(BUILD)/$(1)/objcopy.hex: $(BUILD)/$(1)/mhp50_$(1).elf
+	$$(OBJCOPY) -O ihex $$< $$@
 
 # tools/mkhex.py re-cuts the objcopy records into 16-byte-aligned rows of 16 bytes, like the stock hex.
-$(BUILD)/probe.hex: $(BUILD)/objcopy.hex tools/mkhex.py
-	python3 tools/mkhex.py $@ $<
+$(BUILD)/$(1)/mhp50_$(1).hex: $(BUILD)/$(1)/objcopy.hex tools/mkhex.py
+	python3 tools/mkhex.py $$@ $$<
 
-$(BUILD)/objcopy.hex: $(BUILD)/probe.elf
-	$(OBJCOPY) -O ihex $< $@
+$(BUILD)/$(1)/%.o: fw/$(1)/%.c | $(BUILD)/$(1)
+	$$(CC) $$(CFLAGS) -c $$< -o $$@
 
-$(BUILD)/%.o: fw/probe/%.c | $(BUILD)
-	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/$(1)/%.o: fw/common/%.c | $(BUILD)/$(1)
+	$$(CC) $$(CFLAGS) -c $$< -o $$@
 
-$(BUILD):
-	mkdir -p $@
+$(BUILD)/$(1):
+	mkdir -p $$@
 
-# The build id changes on every make.
-$(BUILD)/main.o: CFLAGS += -DIMAGE_ID=$(IMAGE_ID)
-$(BUILD)/main.o: FORCE
+# The build id is in the vector table: rebuild it on every make.
+$(BUILD)/$(1)/startup.o: CFLAGS += -DIMAGE_ID=$(IMAGE_ID)
+$(BUILD)/$(1)/startup.o: FORCE
+endef
+$(eval $(call image_rules,loader,LOADER))
+$(eval $(call image_rules,app,APP))
 
 # ---- Bench host ------------------------------------------------------------------
 
@@ -72,9 +89,9 @@ $(BUILD)/main.o: FORCE
 STOCK_ZIP := vendor/miniware/MHP50APPV302.zip
 STOCK_HEX := MHP50APPV302_Part1.hex MHP50APPV302_Part2.hex MHP50UIV201.hex
 
-install: probe
-	rsync -aR -e '$(SSH)' tools/dfu.sh $(BUILD)/probe.hex $(BENCH_HOST):$(REMOTE_DIR)/
-	$(SSH) $(BENCH_HOST) 'sh $(REMOTE_DIR)/tools/dfu.sh $(REMOTE_DIR)/$(BUILD)/probe.hex'
+install: loader
+	rsync -aR -e '$(SSH)' tools/dfu.sh $(LOADER_HEX) $(BENCH_HOST):$(REMOTE_DIR)/
+	$(SSH) $(BENCH_HOST) 'sh $(REMOTE_DIR)/tools/dfu.sh $(REMOTE_DIR)/$(LOADER_HEX)'
 
 stock:
 	rm -rf build/stock && mkdir -p build/stock
@@ -89,9 +106,27 @@ bench-env:
 	    { .venv/bin/python -c "import usb.core; usb.core.find()" 2>/dev/null || .venv/bin/pip install pyusb; }'
 
 # rsync -R keeps the repository layout under $(REMOTE_DIR).
+flash: $(APP_HEX) bench-env
+	rsync -aR -e '$(SSH)' tools/mhp50.py $(APP_HEX) $(BENCH_HOST):$(REMOTE_DIR)/
+	$(SSH) $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py flash $(APP_HEX)'
+
 info: bench-env
 	rsync -aR -e '$(SSH)' tools/mhp50.py $(BENCH_HOST):$(REMOTE_DIR)/
 	$(SSH) $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py info'
+
+log: bench-env
+	rsync -aR -e '$(SSH)' tools/mhp50.py $(BENCH_HOST):$(REMOTE_DIR)/
+	$(SSH) $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py log'
+
+# ssh -tt: a pty on the host even without a local terminal, so Ctrl-C or a dropped connection ends
+# mhp50.py there instead of leaving it polling the plate.
+log-follow: bench-env
+	rsync -aR -e '$(SSH)' tools/mhp50.py $(BENCH_HOST):$(REMOTE_DIR)/
+	$(SSH) -tt $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py log -f'
+
+fault: bench-env
+	rsync -aR -e '$(SSH)' tools/mhp50.py $(BENCH_HOST):$(REMOTE_DIR)/
+	$(SSH) $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py fault'
 
 dump: bench-env
 	rsync -aR -e '$(SSH)' tools/mhp50.py $(BENCH_HOST):$(REMOTE_DIR)/

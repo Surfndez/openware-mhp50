@@ -13,8 +13,7 @@
 
 #include "usb.h"
 #include "board.h"
-#include "probe.h"
-#include "spi.h"
+#include "mhp50.h"
 
 #define EP0_SIZE            64u
 
@@ -80,6 +79,7 @@
 #define BM_RECIP_INTERFACE  0x01u
 #define BM_RECIP_ENDPOINT   0x02u
 #define BM_VENDOR_IN_DEVICE 0xC0u
+#define BM_VENDOR_OUT_DEVICE 0x40u
 #define EP0_IN_ADDRESS      0x80u
 
 #define USB_GET_STATUS      0x00u
@@ -91,14 +91,6 @@
 #define DESCR_DEVICE        1u
 #define DESCR_CONFIG        2u
 #define DESCR_STRING        3u
-
-struct setup {
-    uint8_t  bmRequestType;
-    uint8_t  bRequest;
-    uint16_t wValue;
-    uint16_t wIndex;
-    uint16_t wLength;
-};
 
 /* ---- Descriptors ---------------------------------------------------------- */
 
@@ -122,12 +114,16 @@ static const uint8_t config_descr[] = {
 static const uint8_t lang_descr[]    = {0x04, DESCR_STRING, 0x09, 0x04};
 static const uint8_t manuf_descr[]   = {0x10, DESCR_STRING,
                                         'v', 0, 'v', 0, 'z', 0, 'v', 0, 'l', 0, 'a', 0, 'd', 0};
-static const uint8_t product_descr[] = {0x18, DESCR_STRING,
+static const uint8_t loader_descr[]  = {0x1A, DESCR_STRING,
                                         'M', 0, 'H', 0, 'P', 0, '5', 0, '0', 0, ' ', 0,
-                                        'p', 0, 'r', 0, 'o', 0, 'b', 0, 'e', 0};
+                                        'l', 0, 'o', 0, 'a', 0, 'd', 0, 'e', 0, 'r', 0};
+static const uint8_t app_descr[]     = {0x14, DESCR_STRING,
+                                        'M', 0, 'H', 0, 'P', 0, '5', 0, '0', 0, ' ', 0,
+                                        'a', 0, 'p', 0, 'p', 0};
 
 /* Every reply goes out as one EP0 packet. */
-_Static_assert(sizeof device_descr < EP0_SIZE && sizeof config_descr < EP0_SIZE && sizeof product_descr < EP0_SIZE,
+_Static_assert(sizeof device_descr < EP0_SIZE && sizeof config_descr < EP0_SIZE
+               && sizeof loader_descr < EP0_SIZE && sizeof app_descr < EP0_SIZE,
                "a descriptor does not fit one EP0 packet");
 
 static const uint8_t zero_status[2];
@@ -137,6 +133,7 @@ static const uint8_t zero_status[2];
 enum ep0_state {
     EP0_IDLE,
     EP0_DATA_IN,                        /* the reply is on its way; the host's status OUT follows */
+    EP0_DATA_OUT,                       /* a vendor OUT request waits for its data packet */
     EP0_STATUS_IN,                      /* a request without data: its zero-length status IN is on its way */
 };
 
@@ -146,6 +143,10 @@ static bool address_pending;            /* SET_ADDRESS takes effect after its st
 static uint8_t new_address;
 static uint8_t reply_buf[EP0_SIZE];
 static struct info info_reply;
+static const struct usb_config *usb_cfg;
+static struct usb_setup out_setup;      /* the request that waits in EP0_DATA_OUT */
+static bool reset_pending;              /* REQ_RESET takes effect after its status stage */
+static bool reset_to_loader;
 
 /* The reply being prepared by the request handlers. */
 static const uint8_t *reply;
@@ -221,41 +222,68 @@ static void read_memory(uint8_t *dst, uint32_t address, uint16_t len)
     }
 }
 
-static bool vendor_request(const struct setup *s)
+static bool vendor_in_request(const struct usb_setup *s)
 {
-    uint32_t address = ((uint32_t)s->wIndex << 16) | s->wValue;
+    uint32_t address = usb_setup_addr(s);
+    uint16_t len;
 
-    if (s->bmRequestType != BM_VENDOR_IN_DEVICE || s->wLength > EP0_SIZE) {
-        return false;
-    }
     switch (s->bRequest) {
     case REQ_INFO:
         info_reply.magic[0] = 'M';
         info_reply.magic[1] = 'H';
         info_reply.magic[2] = '5';
         info_reply.magic[3] = '0';
-        info_reply.mode = MODE_PROBE;
+        info_reply.mode = usb_cfg->mode;
         info_reply.protocol = PROTOCOL_VERSION;
         info_reply.app_base = APP_BASE;
-        info_reply.image_id = build_id;
+        info_reply.image_id = (uint32_t)vectors[VECTOR_ID_WORD];
         set_reply((const uint8_t *)&info_reply, sizeof info_reply, s->wLength);
         return true;
     case REQ_READ:
         read_memory(reply_buf, address, s->wLength);
         set_reply(reply_buf, s->wLength, s->wLength);
         return true;
-    case REQ_SPI_READ:
-        if (address >= W25Q64_SIZE || s->wLength > W25Q64_SIZE - address) {
-            return false;
-        }
-        w25q_read(address, reply_buf, s->wLength);
-        set_reply(reply_buf, s->wLength, s->wLength);
+    }
+    if (usb_cfg->in_request != NULL && usb_cfg->in_request(s, reply_buf, &len) && len <= s->wLength) {
+        set_reply(reply_buf, len, s->wLength);
         return true;
     }
     return false;
 }
 
-static bool descriptor_request(const struct setup *s)
+/* A vendor OUT request, with its data stage if it has one (data is NULL and len 0 otherwise). */
+static bool vendor_out_request(const struct usb_setup *s, const uint8_t *data, uint16_t len)
+{
+    if (s->bmRequestType != BM_VENDOR_OUT_DEVICE || s->wLength > EP0_SIZE) {
+        return false;
+    }
+    switch (s->bRequest) {
+    case REQ_CLEAR_FAULT:
+        if (len != 0 || s->wValue != 0 || s->wIndex != 0) {
+            return false;
+        }
+        noinit.fault.magic = 0;
+        return true;
+    case REQ_RESET:
+        if (len != 0 || (s->wValue != RESET_NORMAL && s->wValue != RESET_LOADER) || s->wIndex != 0) {
+            return false;
+        }
+        reset_to_loader = s->wValue == RESET_LOADER;
+        reset_pending = true;
+        return true;
+    }
+    return usb_cfg->out_request != NULL && usb_cfg->out_request(s, data, len);
+}
+
+static bool vendor_request(const struct usb_setup *s)
+{
+    if (s->bmRequestType == BM_VENDOR_IN_DEVICE && s->wLength <= EP0_SIZE) {
+        return vendor_in_request(s);
+    }
+    return vendor_out_request(s, NULL, 0);
+}
+
+static bool descriptor_request(const struct usb_setup *s)
 {
     switch (s->wValue >> 8) {
     case DESCR_DEVICE:
@@ -273,7 +301,11 @@ static bool descriptor_request(const struct setup *s)
             set_reply(manuf_descr, sizeof manuf_descr, s->wLength);
             return true;
         case 2:
-            set_reply(product_descr, sizeof product_descr, s->wLength);
+            if (usb_cfg->mode == MODE_LOADER) {
+                set_reply(loader_descr, sizeof loader_descr, s->wLength);
+            } else {
+                set_reply(app_descr, sizeof app_descr, s->wLength);
+            }
             return true;
         }
         return false;
@@ -281,7 +313,7 @@ static bool descriptor_request(const struct setup *s)
     return false;
 }
 
-static bool status_request(const struct setup *s)
+static bool status_request(const struct usb_setup *s)
 {
     switch (s->bmRequestType & BM_RECIP_MASK) {
     case BM_RECIP_DEVICE:
@@ -303,7 +335,7 @@ static bool status_request(const struct setup *s)
     return true;
 }
 
-static bool standard_request(const struct setup *s)
+static bool standard_request(const struct usb_setup *s)
 {
     bool in = (s->bmRequestType & BM_DIR_IN) != 0;
     bool device = (s->bmRequestType & BM_RECIP_MASK) == BM_RECIP_DEVICE;
@@ -347,7 +379,8 @@ static void ep0_stall(void)
 static void ep0_setup(void)
 {
     uint8_t raw[8];
-    struct setup s;
+    struct usb_setup s;
+    unsigned type;
     bool ok;
 
     ep0_set_status(STAT_RX_NAK, STAT_TX_NAK);
@@ -365,7 +398,21 @@ static void ep0_setup(void)
     reply = NULL;
     reply_len = 0;
     address_pending = false;
-    switch ((s.bmRequestType >> 5) & 3u) {
+    reset_pending = false;
+    type = (s.bmRequestType >> 5) & 3u;
+
+    /* The data stage of a vendor OUT request is one packet; the request runs once the data is in. */
+    if (!(s.bmRequestType & BM_DIR_IN) && s.wLength != 0) {
+        if (type != REQ_TYPE_VENDOR || s.wLength > EP0_SIZE) {
+            ep0_stall();
+            return;
+        }
+        out_setup = s;
+        ep0_state = EP0_DATA_OUT;
+        ep0_set_status(STAT_RX_VALID, STAT_TX_NAK);
+        return;
+    }
+    switch (type) {
     case REQ_TYPE_STANDARD:
         ok = standard_request(&s);
         break;
@@ -376,9 +423,9 @@ static void ep0_setup(void)
         ok = false;
         break;
     }
-    /* No request has a data stage from the host to the device. */
-    if (!ok || (!(s.bmRequestType & BM_DIR_IN) && s.wLength != 0)) {
+    if (!ok) {
         address_pending = false;
+        reset_pending = false;
         ep0_stall();
         return;
     }
@@ -394,9 +441,27 @@ static void ep0_setup(void)
     ep0_set_status(STAT_RX_VALID, STAT_TX_VALID);
 }
 
-/* An OUT packet that is not a SETUP: the status stage of a control read. */
+/* An OUT packet that is not a SETUP: the data of a control write, or the status stage of a control read. */
 static void ep0_out(void)
 {
+    if (ep0_state == EP0_DATA_OUT) {
+        uint8_t data[EP0_SIZE];
+        uint16_t len = PMA_WORD(PMA_RX_BTABLE_COUNT) & RX_COUNT_MASK;
+
+        if (len != out_setup.wLength) {
+            ep0_stall();
+            return;
+        }
+        pma_read(PMA_RX_ADDR, data, len);
+        if (!vendor_out_request(&out_setup, data, len)) {
+            ep0_stall();
+            return;
+        }
+        PMA_WORD(PMA_TX_BTABLE_COUNT) = 0;
+        ep0_state = EP0_STATUS_IN;
+        ep0_set_status(STAT_RX_VALID, STAT_TX_VALID);
+        return;
+    }
     if (ep0_state == EP0_DATA_IN) {
         ep0_state = EP0_IDLE;
     }
@@ -410,6 +475,9 @@ static void ep0_in_done(void)
         if (address_pending) {
             USBD_DADDR = DADDR_EF | new_address;
             address_pending = false;
+        }
+        if (reset_pending) {
+            board_reset(reset_to_loader);
         }
         ep0_state = EP0_IDLE;
     }
@@ -431,6 +499,7 @@ static void usb_bus_reset(void)
     ep0_state = EP0_IDLE;
     configuration = 0;
     address_pending = false;
+    reset_pending = false;
 }
 
 void usb_poll(void)
@@ -463,8 +532,9 @@ void usb_poll(void)
     }
 }
 
-void usb_init(void)
+void usb_init(const struct usb_config *config)
 {
+    usb_cfg = config;
     RCC->CFGR0 = (RCC->CFGR0 & ~(3u << 22)) | (1u << 22);   /* USB clock: PLL / 2 = 48 MHz */
     RCC->APB1PCENR |= RCC_USBEN;
     RCC->APB2PCENR |= RCC_IOPAEN;

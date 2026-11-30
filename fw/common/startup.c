@@ -1,0 +1,70 @@
+/*
+ * Vector table and reset sequence of both images. The Miniware bootloader jumps to Reset_Handler of the image
+ * at 0x08010000 with its own SysTick still running and its VTOR (0x08000000) still set.
+ */
+
+#include <stdint.h>
+
+#include "ch32f20x.h"
+#include "mhp50.h"
+
+#define VECTOR_COUNT        70              /* the CH32F208 table: 16 core entries and 54 interrupts */
+
+extern uint32_t _estack, _sdata, _edata, _sidata, _sbss, _ebss;
+
+extern int main(void);
+
+void Reset_Handler(void);
+void __attribute__((noreturn)) reset_main(void);
+void SysTick_Handler(void);                 /* image.ld: the default handler unless the image defines its own */
+
+/* The loader has no handler, so a stray exception ends in the watchdog; the application's fault.c replaces this. */
+void __attribute__((weak)) Default_Handler(void)
+{
+    for (;;) {
+    }
+}
+
+__attribute__((section(".isr_vector"), used))
+const uintptr_t vectors[VECTOR_COUNT] = {
+    (uintptr_t)&_estack,
+    (uintptr_t)Reset_Handler,
+    [2 ... 6] = (uintptr_t)Default_Handler,
+    [VECTOR_MAGIC_WORD] = IMAGE_MAGIC,
+    [VECTOR_ID_WORD] = IMAGE_ID,
+    [9 ... 14] = (uintptr_t)Default_Handler,
+    [15] = (uintptr_t)SysTick_Handler,
+    [16 ... VECTOR_COUNT - 1] = (uintptr_t)Default_Handler,
+};
+
+void __attribute__((used)) reset_main(void)
+{
+    SysTick->CTRL = 0;
+    SCB->VTOR = (uint32_t)vectors;
+    for (uint32_t *src = &_sidata, *dst = &_sdata; dst < &_edata;) {
+        *dst++ = *src++;
+    }
+    for (uint32_t *dst = &_sbss; dst < &_ebss;) {
+        *dst++ = 0;
+    }
+    SystemInit();
+    main();
+    for (;;) {
+    }
+}
+
+/*
+ * The bootloader leaves interrupts enabled and its stack in RAM: mask them and take the stack from the
+ * vector table before any C code runs; reset_main then stops SysTick and moves the vector table.
+ */
+void __attribute__((naked, noreturn)) Reset_Handler(void)
+{
+    __asm volatile (
+        "cpsid i\n"
+        "ldr r0, =_estack\n"
+        "mov sp, r0\n"
+        "bl reset_main\n"
+        :
+        :
+        : "memory");
+}

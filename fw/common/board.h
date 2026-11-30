@@ -1,6 +1,7 @@
 #ifndef BOARD_H
 #define BOARD_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "ch32f20x.h"
@@ -22,16 +23,23 @@ static inline void gpio_clear(GPIO_TypeDef *port, unsigned pin)
     port->BCR = 1u << pin;
 }
 
-/* Reload the independent watchdog, which the bootloader may have started. */
+/* Reload the independent watchdog, which the bootloader started and nothing can stop. */
 static inline void iwdg_kick(void)
 {
     IWDG->CTLR = 0xAAAAu;
 }
 
+/* Run SysTick as a 1 ms down counter; with interrupt its handler (SysTick_Handler) runs every millisecond. */
+void systick_start(bool interrupt);
+
+/* Busy waits that only read SysTick, so they work with its interrupt on or off; systick_start first. */
 void delay_us(uint32_t us);
 void delay_ms(uint32_t ms);
 
 /* One 150 ms beep of the buzzer on PB8, driven as a GPIO at 2 kHz. */
 void beep(void);
+
+/* Reset the chip; with stay_in_loader the next start stays in the loader (noinit.boot_magic). */
+void board_reset(bool stay_in_loader) __attribute__((noreturn));
 
 #endif

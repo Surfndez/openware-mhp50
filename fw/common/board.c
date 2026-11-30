@@ -1,9 +1,13 @@
 #include "board.h"
+#include "mhp50.h"
 
 #define SYSCLK_HZ           96000000u
 #define BEEP_HZ             2000u
 #define BEEP_MS             150u
 #define BUZZER_PIN          8
+
+__attribute__((section(".noinit")))
+volatile struct noinit noinit;
 
 void gpio_cfg(GPIO_TypeDef *port, unsigned pin, uint32_t mode)
 {
@@ -13,16 +17,27 @@ void gpio_cfg(GPIO_TypeDef *port, unsigned pin, uint32_t mode)
     *reg = (*reg & ~(0xFu << shift)) | (mode << shift);
 }
 
-/* SysTick polled on HCLK, no interrupt; us is at most 174762 (the 24-bit reload). */
+void systick_start(bool interrupt)
+{
+    SysTick->LOAD = SYSCLK_HZ / 1000u - 1u;
+    SysTick->VAL = 0;
+    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk
+                  | (interrupt ? SysTick_CTRL_TICKINT_Msk : 0u);
+}
+
+/* Counts the SysTick cycles elapsed between reads; a read must come at least once per period (1 ms). */
 void delay_us(uint32_t us)
 {
-    SysTick->CTRL = 0;
-    SysTick->LOAD = us * (SYSCLK_HZ / 1000000u) - 1u;
-    SysTick->VAL = 0;
-    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
-    while (!(SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk)) {
+    uint32_t ticks = us * (SYSCLK_HZ / 1000000u);
+    uint32_t last = SysTick->VAL;
+
+    while (ticks != 0) {
+        uint32_t now = SysTick->VAL;
+        uint32_t step = last >= now ? last - now : last + SysTick->LOAD + 1u - now;
+
+        last = now;
+        ticks = step < ticks ? ticks - step : 0;
     }
-    SysTick->CTRL = 0;
 }
 
 void delay_ms(uint32_t ms)
@@ -48,4 +63,12 @@ void beep(void)
         delay_us(half_period_us);
     }
     gpio_clear(GPIOB, BUZZER_PIN);
+}
+
+void board_reset(bool stay_in_loader)
+{
+    noinit.boot_magic = stay_in_loader ? BOOT_MAGIC : 0;
+    NVIC_SystemReset();
+    for (;;) {
+    }
 }
