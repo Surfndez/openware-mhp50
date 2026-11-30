@@ -19,9 +19,9 @@ heater resistance outside 2–7 Ω), the plate tilted over 30°, the module body
 dip below 4.5 V); the stock's time limit in constant temperature is left out on purpose, it heats until stopped. To
 the computer the application is the stock USB disk `MHP50_APP` (the same volume in the plate's external flash), where
 the profiles go. It keeps a crash record and writes what the screen shows into a log. Both show up on USB as
-1209:0003; `tools/mhp50.py` talks to them (`info`, `flash`, `log`, `fault`, `press`, memory and W25Q64 reads). The
-loader is installed once through the stock Miniware DFU disk at 0x08010000; after that the application (0x08012000)
-is flashed over USB with `make flash`, without any button.
+1209:0003; `tools/mhp50.py` talks to them (`info`, `flash`, `log`, `fault`, `press`, `ls` and `get` for the files on
+the disk, memory and W25Q64 reads). The loader is installed once through the stock Miniware DFU disk at 0x08010000;
+after that the application (0x08012000) is flashed over USB with `make flash`, without any button.
 
 ## Build
 

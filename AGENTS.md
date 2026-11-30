@@ -38,7 +38,7 @@
   только чтение), PB14, PD5, PD6, PA1 (вентилятор, ШИМ) и PA0 (тахометр), PB15 (светодиод), PC8/PC9 (кнопки A/B), PB8
   (зуммер, `beep()` из K150), PB1 (ШИМ нагревателя, TIM3_CH4), PB13 и PD4 (разрешение драйвера нагревателя), PC6/PC7
   (ключи входа DC / USB-C), PB10/PB11 (I²C акселерометра, открытый сток); не трогает PC0–PC2
-- `tools/mhp50.py` — клиент (pyusb): `info`, `read`, `spi-read`, `dump`, `flash`, `reset [--loader]`, `log [-f]`,
+- `tools/mhp50.py` — клиент (pyusb): `info`, `read`, `spi-read`, `ls`, `get`, `dump`, `flash`, `reset [--loader]`, `log [-f]`,
   `fault [--clear]`, `press a|b [--long]`; `tools/dfu.sh` — копирует HEX на диск `MHP50_DFU` и печатает, во что
   загрузчик его переименовал; `tools/mkhex.py` — HEX от objcopy в форму родного файла (записи по 16 байт в выровненных
   строках, типы 04 и 05, CRLF)

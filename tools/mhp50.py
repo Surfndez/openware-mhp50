@@ -4,6 +4,8 @@
   mhp50.py info                    what the plate reports (loader or app, build id)
   mhp50.py read ADDR SIZE OUT      read memory (flash, option bytes, UID, RAM) into the file OUT
   mhp50.py spi-read ADDR SIZE OUT  app: read the external W25Q64 flash (8 MB) into the file OUT
+  mhp50.py ls                      app: list the files on the plate's USB disk (name, size, profile or not)
+  mhp50.py get NAME [-o FILE]      app: read one file off the plate's USB disk into FILE, or to stdout
   mhp50.py dump DIR                app: read everything worth keeping into DIR: the bootloader 0x08000000-0x0800FFFF,
                                    the option bytes, the UID and the whole W25Q64
   mhp50.py flash FILE.hex          flash the application (0x08012000-0x08052FFF only), restart it, check it runs
@@ -45,6 +47,14 @@ MODE_LOADER = 1
 MODE_APP = 2
 MODE_NAMES = {MODE_LOADER: "loader", MODE_APP: "app"}
 W25Q64_SIZE = 0x800000
+
+# The USB disk in the W25Q64 (fw/app/spi.h): an MBR with one FAT12 partition, read by hand here.
+DISK_BASE = 0x400000
+DISK_END = 0x600000
+SECTOR = 4096
+DISK_PART_LBA = 63
+DISK_PART_SECTORS = 449
+DISK_LABEL = "MHP50_APP"
 
 APP_BASE = 0x08012000
 APP_END = 0x08053000                            # the writable range is [APP_BASE, APP_END)
@@ -292,9 +302,9 @@ def cmd_info(_args):
     print(describe(get_info(require_device())))
 
 
-def show_progress(label):
+def show_progress(label, file=sys.stdout):
     def progress(done, size):
-        print(f"\r{label}: {done} of {size} bytes, {done * 100 // size}%", end="", flush=True)
+        print(f"\r{label}: {done} of {size} bytes, {done * 100 // size}%", end="", flush=True, file=file)
     return progress
 
 
@@ -317,6 +327,153 @@ def cmd_read(args):
 def cmd_spi_read(args):
     check_range(args.addr, args.size, W25Q64_SIZE)
     read_to_file(require_device(), REQ_SPI_READ, args.addr, args.size, args.output, f"W25Q64 0x{args.addr:06X}")
+
+
+# ---- The plate's USB disk ---------------------------------------------------------
+
+def spi_reader(dev):
+    """A reader of the disk's flash: read(address, size, progress=None)."""
+    return lambda address, size, progress=None: read_memory(dev, address, size, REQ_SPI_READ, progress)
+
+
+def short_name(entry):
+    base = entry[0:8].decode("cp437").rstrip()
+    ext = entry[8:11].decode("cp437").rstrip()
+    if entry[0] == 0x05:
+        base = "\xE5" + base[1:]
+    if entry[12] & 0x08:                        # NT flags: the base and the extension are lower case
+        base = base.lower()
+    if entry[12] & 0x10:
+        ext = ext.lower()
+    return base + ("." + ext if ext else "")
+
+
+def lfn_checksum(entry):
+    total = 0
+    for byte in entry[0:11]:
+        total = (((total & 1) << 7) + (total >> 1) + byte) & 0xFF
+    return total
+
+
+def parse_root(root):
+    """[{name, short, size, cluster, is_dir}] of the root directory, the label of the volume (or None)."""
+    files = []
+    label = None
+    parts = {}                                  # sequence number -> 13 UTF-16 code units of the pending long name
+    check = None
+    for offset in range(0, len(root), 32):
+        entry = root[offset:offset + 32]
+        if entry[0] == 0x00:
+            break
+        if entry[0] == 0xE5:
+            parts = {}
+            continue
+        if entry[11] == 0x0F:
+            if entry[0] & 0x40:
+                parts = {}
+            parts[entry[0] & 0x3F] = entry[1:11] + entry[14:26] + entry[28:32]
+            check = entry[13]
+            continue
+        short = short_name(entry)
+        if entry[11] & 0x08:
+            label = entry[0:11].decode("cp437").rstrip()
+        else:
+            name = short
+            if parts and check == lfn_checksum(entry):
+                raw = b"".join(parts[n] for n in sorted(parts))
+                name = raw.decode("utf-16-le").split("\x00")[0]
+            files.append({"name": name, "short": short, "size": struct.unpack_from("<I", entry, 28)[0],
+                          "cluster": struct.unpack_from("<H", entry, 26)[0], "is_dir": bool(entry[11] & 0x10)})
+        parts = {}
+    return files, label
+
+
+def mount(read):
+    """Check the geometry of the disk against what the firmware and the stock volume have, read the FAT and the
+    root directory. Returns a volume: {read, fat, data (address of cluster 2), clusters, files, label}."""
+    def fail(what):
+        sys.exit(f"the disk is not the expected MHP50 volume: {what}")
+
+    mbr = read(DISK_BASE, SECTOR)
+    if mbr[510:512] != b"\x55\xAA":
+        fail("no MBR signature at 0x%X" % DISK_BASE)
+    ptype, lba, count = mbr[450], *struct.unpack_from("<II", mbr, 454)
+    if (ptype, lba, count) != (0x01, DISK_PART_LBA, DISK_PART_SECTORS):
+        fail(f"partition type {ptype:#x}, start {lba}, {count} sectors; expected 0x1, {DISK_PART_LBA}, "
+             f"{DISK_PART_SECTORS}")
+    part = DISK_BASE + lba * SECTOR
+    bpb = read(part, SECTOR)
+    (sector, per_cluster, reserved, fats, root_entries, total, _media, fat_sectors) = struct.unpack_from(
+        "<HBHBHHBH", bpb, 11)
+    if (sector, per_cluster, reserved, fats, fat_sectors, root_entries, total) != (
+            SECTOR, 1, 1, 1, 1, 512, DISK_PART_SECTORS):
+        fail(f"BPB has BytsPerSec {sector}, SecPerClus {per_cluster}, RsvdSecCnt {reserved}, NumFATs {fats}, "
+             f"FATSz16 {fat_sectors}, RootEntCnt {root_entries}, TotSec16 {total}")
+    root_sectors = root_entries * 32 // SECTOR
+    first_data = reserved + fats * fat_sectors + root_sectors
+    if part + total * SECTOR > DISK_END:
+        fail("the partition runs past the end of the disk")
+    fat = read(part + reserved * SECTOR, fat_sectors * SECTOR)
+    root = read(part + (reserved + fats * fat_sectors) * SECTOR, root_sectors * SECTOR)
+    files, label = parse_root(root)
+    if label != DISK_LABEL:                     # the label is the volume entry of the root directory; the BPB says NO NAME
+        fail(f"label {label!r}, expected {DISK_LABEL}")
+    return {"read": read, "fat": fat, "data": part + first_data * SECTOR, "clusters": total - first_data,
+            "files": files, "label": label}
+
+
+def fat_next(volume, cluster):
+    offset = cluster + cluster // 2
+    value = volume["fat"][offset] | (volume["fat"][offset + 1] << 8)
+    return value >> 4 if cluster & 1 else value & 0xFFF
+
+
+def read_file(volume, entry, progress=None):
+    total = entry["size"]
+    data = bytearray()
+    cluster = entry["cluster"]
+    while len(data) < total:
+        if not 2 <= cluster < volume["clusters"] + 2:
+            sys.exit(f"{entry['name']}: the cluster chain breaks at cluster {cluster} after {len(data)} bytes")
+        length = min(SECTOR, total - len(data))
+        done = len(data)
+        data += volume["read"](volume["data"] + (cluster - 2) * SECTOR, length,
+                               (lambda n, _size: progress(done + n, total)) if progress else None)
+        cluster = fat_next(volume, cluster)
+    return bytes(data)
+
+
+def is_profile(entry):
+    name = entry["name"]
+    return not entry["is_dir"] and name.lower().endswith(".gcode") and not name.startswith("._")
+
+
+def cmd_ls(_args):
+    volume = mount(spi_reader(require_device()))
+    print(f"volume {volume['label']}")
+    print(f"{'size':>9}  profile  name")
+    for entry in volume["files"]:
+        size = "<dir>" if entry["is_dir"] else str(entry["size"])
+        print(f"{size:>9}  {'yes' if is_profile(entry) else 'no':<7}  {entry['name']}")
+
+
+def cmd_get(args):
+    volume = mount(spi_reader(require_device()))
+    wanted = args.name.lower()
+    found = [e for e in volume["files"] if wanted in (e["name"].lower(), e["short"].lower())]
+    if not found:
+        sys.exit(f"no file {args.name!r} in the root directory of the disk (see `ls`)")
+    if found[0]["is_dir"]:
+        sys.exit(f"{found[0]['name']!r} is a directory")
+    entry = found[0]
+    data = read_file(volume, entry, show_progress(entry["name"], sys.stderr) if entry["size"] else None)
+    if entry["size"]:
+        print(file=sys.stderr)
+    if args.output:
+        Path(args.output).write_bytes(data)
+    else:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
 
 
 def cmd_dump(args):
@@ -435,6 +592,11 @@ def main():
         read.add_argument("size", type=number)
         read.add_argument("output")
         read.set_defaults(func=func)
+    sub.add_parser("ls").set_defaults(func=cmd_ls)
+    get = sub.add_parser("get")
+    get.add_argument("name")
+    get.add_argument("-o", "--output", help="write to this file instead of stdout")
+    get.set_defaults(func=cmd_get)
     dump = sub.add_parser("dump")
     dump.add_argument("dir")
     dump.set_defaults(func=cmd_dump)
