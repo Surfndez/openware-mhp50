@@ -143,9 +143,9 @@ https://forum.minidso.com/forum.php?mod=viewthread&tid=5652. `make miniware` с�
 
 ## 3. Плитка владельца (проверено на ней)
 
-Плитка подключена к acetone.lc, порт 3-3, проброшена в ВМ 302 airzone-build (10.31.41.232) как `usb4`
-(`qm config 302`: `usb4: host=3-3`). Смотрели с ВМ: `lsusb`, `lsblk`, `dmesg`, том монтировался
-только на чтение.
+Плитка воткнута в стенд владельца и проброшена в его сборочную ВМ как `usb4` (хост, порт и адрес — в Netmap,
+здесь их нет; в этой копии репозитория они в `local.mk`). Смотрели с ВМ: `lsusb`, `lsblk`, `dmesg`, том
+монтировался только на чтение.
 
 - Обычный режим: USB 1a86:e3e2 «wch.cn / CH20xUDisk», SCSI «Flash USB Special Disk», 512 блоков по
   4096 Б, том `MHP50_APP` (vfat). На нём `CONFIG.TXT` (CRLF) и `System Volume Information`. Профиль
