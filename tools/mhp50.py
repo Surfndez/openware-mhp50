@@ -10,6 +10,7 @@
   mhp50.py reset [--loader]        reset; --loader stays in the loader
   mhp50.py log [-f]                print the application log; -f keeps following it
   mhp50.py fault [--clear]         print the recorded fault; --clear forgets it
+  mhp50.py press a|b [--long]      app: press button A or B, short or long, as a hand would
 
 ADDR and SIZE take 0x for hexadecimal. The vendor protocol is described in fw/common/mhp50.h. The plate runs
 the loader or the application; `flash` switches to the loader by itself.
@@ -35,6 +36,7 @@ REQ_WRITE = 0x03
 REQ_CLEAR_FAULT = 0x04
 REQ_RESET = 0x06
 REQ_SPI_READ = 0x09
+REQ_BUTTON = 0x0A
 BMREQ_VENDOR_IN = 0xC0
 BMREQ_VENDOR_OUT = 0x40
 CHUNK = 64
@@ -411,6 +413,14 @@ def cmd_fault(args):
         print("cleared")
 
 
+BUTTON_EVENTS = {("a", False): 0x01, ("a", True): 0x02, ("b", False): 0x04, ("b", True): 0x08}     # BUTTON_* in fw/app/buttons.h
+
+
+def cmd_press(args):
+    dev = require_device()
+    dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_BUTTON, BUTTON_EVENTS[(args.button, args.long)], 0, None)
+
+
 def number(text):
     return int(text, 0)
 
@@ -440,6 +450,10 @@ def main():
     fault = sub.add_parser("fault")
     fault.add_argument("--clear", action="store_true", help="forget the record")
     fault.set_defaults(func=cmd_fault)
+    press = sub.add_parser("press")
+    press.add_argument("button", choices=("a", "b"))
+    press.add_argument("--long", action="store_true", help="a long press")
+    press.set_defaults(func=cmd_press)
     args = parser.parse_args()
     try:
         args.func(args)

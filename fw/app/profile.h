@@ -55,6 +55,7 @@ struct profile {
     uint16_t tol;                       /* P150: 0.1 C, or 0.1 % when tol_is_pct; 0 with no P150 */
     uint8_t tol_is_pct;
     uint8_t n_steps;
+    uint16_t err_line;                  /* after a failed profile_parse(): the offending line, 0 when none is to blame */
     struct profile_step step[PROFILE_MAX_STEPS];
 };
 
@@ -77,7 +78,7 @@ enum profile_state {
 
 /*
  * Parse the text (len bytes, no terminator needed) into *p. Logs the result. On false *p is
- * incomplete and must not be used.
+ * incomplete and must not be used, except p->err_line, the line it rejects.
  */
 bool profile_parse(const char *text, uint32_t len, struct profile *p);
 

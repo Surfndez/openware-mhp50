@@ -24,4 +24,7 @@ void buttons_tick(uint32_t now_ms);
 /* The events found since the previous call, an OR of BUTTON_*; from the main loop. */
 uint8_t buttons_take(void);
 
+/* Add events (an OR of BUTTON_*) as if the buttons had given them, for REQ_BUTTON; may run in the USB interrupt. */
+void buttons_inject(uint8_t events);
+
 #endif

@@ -14,6 +14,8 @@
 static FATFS fs;
 static char text[PROFILE_MAX_TEXT];
 static struct profile prof;
+static struct disk_file files[DISK_MAX_FILES];
+static unsigned n_files;
 
 /* ---- The disk I/O layer of FatFs: one drive, always ready ---------------------- */
 
@@ -78,14 +80,37 @@ static FRESULT read_text(const char *name, UINT *len)
     return r;
 }
 
+/* src into the array dst of size bytes, cut short if it does not fit. */
+static void copy_text(char *dst, unsigned size, const char *src)
+{
+    unsigned i;
+
+    for (i = 0; i + 1u < size && src[i] != '\0'; i++) {
+        dst[i] = src[i];
+    }
+    dst[i] = '\0';
+}
+
+static void keep_file(const FILINFO *info, bool valid, const struct profile *p)
+{
+    struct disk_file *f = &files[n_files++];
+
+    copy_text(f->name, sizeof f->name, info->fname);
+    copy_text(f->open_name, sizeof f->open_name, info->altname[0] != '\0' ? info->altname : info->fname);
+    f->valid = valid;
+    f->err_line = valid ? 0 : p->err_line;
+    copy_text(f->title, sizeof f->title, valid ? p->name : "");
+}
+
 void disk_scan(void)
 {
     DIR dir;
     FILINFO info;
     FRESULT r;
-    unsigned files = 0;
+    unsigned files_seen = 0;
     UINT len;
 
+    n_files = 0;
     r = f_mount(&fs, "", 1);
     if (r != FR_OK) {
         log_printf("disk: mount error %u\n", r);
@@ -93,24 +118,57 @@ void disk_scan(void)
     }
     r = f_opendir(&dir, "/");
     while (r == FR_OK) {
+        bool valid = false;
+
         r = f_readdir(&dir, &info);
         if (r != FR_OK || info.fname[0] == '\0') {
             break;
         }
-        if ((info.fattrib & AM_DIR) || !is_gcode(info.fname)) {
+        if ((info.fattrib & AM_DIR) || !is_gcode(info.fname) || (info.fname[0] == '.' && info.fname[1] == '_')) {
             continue;
         }
-        files++;
+        files_seen++;
         log_printf("gcode %s, %lu B\n", info.fname, (unsigned long)info.fsize);
+        prof.err_line = 0;
         if (info.fsize > PROFILE_MAX_TEXT) {
             log_printf("gcode: over %u B, not read\n", PROFILE_MAX_TEXT);
         } else if ((r = read_text(info.fname, &len)) == FR_OK) {
-            profile_parse(text, len, &prof);
+            valid = profile_parse(text, len, &prof);
+        }
+        if (n_files < DISK_MAX_FILES) {
+            keep_file(&info, valid, &prof);
         }
     }
     if (r != FR_OK) {
         log_printf("disk: FatFs error %u\n", r);
     } else {
-        log_printf("disk: %u gcode files\n", files);
+        log_printf("disk: %u gcode files\n", files_seen);
     }
+}
+
+unsigned disk_count(void)
+{
+    return n_files;
+}
+
+const struct disk_file *disk_file(unsigned index)
+{
+    return &files[index];
+}
+
+bool disk_load(unsigned index, struct profile *p)
+{
+    UINT len;
+    FRESULT r;
+
+    p->err_line = 0;
+    if (index >= n_files || f_mount(&fs, "", 1) != FR_OK) {
+        return false;
+    }
+    r = read_text(files[index].open_name, &len);
+    if (r != FR_OK) {
+        log_printf("disk: cannot read %s, error %u\n", files[index].open_name, r);
+        return false;
+    }
+    return profile_parse(text, len, p);
 }

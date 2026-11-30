@@ -114,6 +114,7 @@ struct info {
 #define REQ_CLEAR_FAULT     0x04u   /* OUT 0x40, no data: forget the recorded fault */
 #define REQ_RESET           0x06u   /* OUT 0x40, no data, wValue RESET_NORMAL or RESET_LOADER */
 #define REQ_SPI_READ        0x09u   /* IN  0xC0, application only: wLength bytes of the W25Q64 from a 24-bit address, command 0x03 over SPI1 */
+#define REQ_BUTTON          0x0Au   /* OUT 0x40, no data, application only: wValue = an OR of the BUTTON_* events of fw/app/buttons.h, taken as a press */
 
 #define RESET_NORMAL        0       /* the loader starts the application */
 #define RESET_LOADER        1       /* stay in the loader */

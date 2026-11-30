@@ -67,6 +67,16 @@ static uint8_t step(struct button *b, uint32_t now_ms)
     return event;
 }
 
+/* OR events into pending with interrupts masked: SysTick and the USB interrupt both add to it. */
+static void add_pending(uint8_t events)
+{
+    uint32_t primask;
+
+    __asm volatile ("mrs %0, primask\n\tcpsid i" : "=r" (primask) : : "memory");
+    pending |= events;
+    __asm volatile ("msr primask, %0" : : "r" (primask) : "memory");
+}
+
 void buttons_tick(uint32_t now_ms)
 {
     uint8_t events = 0;
@@ -78,7 +88,12 @@ void buttons_tick(uint32_t now_ms)
     for (unsigned i = 0; i < 2u; i++) {
         events |= step(&button[i], now_ms);
     }
-    pending |= events;
+    add_pending(events);
+}
+
+void buttons_inject(uint8_t events)
+{
+    add_pending(events);
 }
 
 uint8_t buttons_take(void)

@@ -568,8 +568,9 @@ static const char *convert(const struct cmd *c, struct profile *p, uint16_t line
     return NULL;
 }
 
-static bool reject(unsigned line, const char *reason)
+static bool reject(struct profile *p, unsigned line, const char *reason)
 {
+    p->err_line = (uint16_t)line;
     log_printf("profile rejected, line %u: %s\n", line, reason);
     return false;
 }
@@ -580,12 +581,13 @@ bool profile_parse(const char *text, uint32_t len, struct profile *p)
     unsigned line = 0;
 
     if (len > PROFILE_MAX_TEXT)
-        return reject(0, "file longer than 4096 bytes");
+        return reject(p, 0, "file longer than 4096 bytes");
     p->name[0] = '\0';
     p->p106_dc = 0;
     p->tol = 0;
     p->tol_is_pct = 0;
     p->n_steps = 0;
+    p->err_line = 0;
 
     while (cur < end) {
         const char *eol = cur;
@@ -598,7 +600,7 @@ bool profile_parse(const char *text, uint32_t len, struct profile *p)
             const char *err = convert(&c, p, (uint16_t)line);
 
             if (err != NULL)
-                return reject(line, err);
+                return reject(p, line, err);
         }
         if (eol < end) {
             if (*eol == '\r' && eol + 1 < end && eol[1] == '\n')
@@ -608,7 +610,7 @@ bool profile_parse(const char *text, uint32_t len, struct profile *p)
         cur = eol;
     }
     if (p->n_steps == 0)
-        return reject(line, "no steps");
+        return reject(p, line, "no steps");
     log_printf("profile \"%s\" loaded: %u steps\n", p->name, (unsigned)p->n_steps);
     return true;
 }

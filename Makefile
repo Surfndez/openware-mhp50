@@ -44,7 +44,7 @@ CFLAGS := -mcpu=cortex-m3 -mthumb -Os -Wall -Wextra -ffreestanding -MMD -MP \
 
 LOADER_OBJ := $(addprefix $(BUILD)/loader/,startup.o system.o board.o usb.o flash.o main.o)
 APP_OBJ    := $(addprefix $(BUILD)/app/,startup.o system.o board.o usb.o log.o spi.o lcd.o fonts.o adc.o module.o \
-                fault.o profile.o msc.o disk.o string.o ff.o ffunicode.o main.o)
+                fault.o profile.o msc.o disk.o string.o ff.o ffunicode.o fan.o led.o buttons.o main.o)
 
 LOADER_HEX := $(BUILD)/loader/mhp50_loader.hex
 APP_HEX    := $(BUILD)/app/mhp50_app.hex
@@ -55,7 +55,7 @@ FORCE:
 
 .DEFAULT_GOAL := help
 
-.PHONY: help loader app fonts miniware install stock bench-env flash info log log-follow fault dump clean FORCE
+.PHONY: help loader app fonts miniware install stock bench-env flash info log log-follow fault press dump clean FORCE
 
 help:
 	@echo "make loader     build $(LOADER_HEX): the loader (flash 0x08010000-0x08011FFF), in the form of the stock Miniware hex"
@@ -72,6 +72,7 @@ help:
 	@echo "make log-follow follow the application log over USB (Ctrl-C to stop)"
 	@echo "make fault      print the recorded fault of the application, if any"
 	@echo "make dump       read the bootloader, the option bytes, the UID and the W25Q64 into vendor/miniware/dump/ (the app must run)"
+	@echo "make press BUTTON=a|b [LONG=1]  press a button of the plate over USB (the app must run)"
 
 loader: $(LOADER_HEX)
 	@$(SIZE) $(BUILD)/loader/mhp50_loader.elf
@@ -162,6 +163,9 @@ log-follow: bench-env
 
 fault: bench-env
 	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py fault)
+
+press: bench-env
+	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py press $(BUTTON) $(if $(LONG),--long))
 
 dump: bench-env
 	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py dump vendor/miniware/dump)
