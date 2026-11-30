@@ -7,6 +7,12 @@
 #define PIN_FLASH_CS        14              /* PB14 */
 
 #define W25Q_READ           0x03u
+#define W25Q_PAGE_PROGRAM   0x02u
+#define W25Q_READ_STATUS1   0x05u
+#define W25Q_WRITE_ENABLE   0x06u
+#define W25Q_SECTOR_ERASE   0x20u           /* 4 KB */
+#define W25Q_STATUS_BUSY    0x01u
+#define W25Q_PAGE_SIZE      256u
 
 uint8_t spi1_xfer(uint8_t out)
 {
@@ -39,15 +45,85 @@ void spi1_init(void)
     SPI1->CTLR1 |= SPI_CTLR1_SPE;
 }
 
-void w25q_read(uint32_t address, uint8_t *dst, uint16_t len)
+/* Chip select low, the command and a 24-bit address; the caller moves the data and raises the chip select. */
+static void w25q_begin(uint8_t command, uint32_t address)
 {
     gpio_clear(GPIOB, PIN_FLASH_CS);
-    spi1_xfer(W25Q_READ);
+    spi1_xfer(command);
     spi1_xfer((uint8_t)(address >> 16));
     spi1_xfer((uint8_t)(address >> 8));
     spi1_xfer((uint8_t)address);
+}
+
+void w25q_read(uint32_t address, uint8_t *dst, uint16_t len)
+{
+    w25q_begin(W25Q_READ, address);
     for (uint16_t i = 0; i < len; i++) {
         dst[i] = spi1_xfer(0xFF);
     }
     gpio_set(GPIOB, PIN_FLASH_CS);
+}
+
+static bool w25q_in_disk(uint32_t address)
+{
+    return address >= W25Q_DISK_BASE && address < W25Q_DISK_END;
+}
+
+static void w25q_write_enable(void)
+{
+    gpio_clear(GPIOB, PIN_FLASH_CS);
+    spi1_xfer(W25Q_WRITE_ENABLE);
+    gpio_set(GPIOB, PIN_FLASH_CS);
+}
+
+/* Status register 1, read over and over in one transfer until BUSY clears: up to 400 ms for an erase. */
+static void w25q_wait_ready(void)
+{
+    gpio_clear(GPIOB, PIN_FLASH_CS);
+    spi1_xfer(W25Q_READ_STATUS1);
+    while (spi1_xfer(0xFF) & W25Q_STATUS_BUSY) {
+    }
+    gpio_set(GPIOB, PIN_FLASH_CS);
+}
+
+/* Erase the 4 KB sector that holds address. */
+static bool w25q_erase_sector(uint32_t address)
+{
+    if (!w25q_in_disk(address)) {
+        return false;
+    }
+    w25q_write_enable();
+    w25q_begin(W25Q_SECTOR_ERASE, address);
+    gpio_set(GPIOB, PIN_FLASH_CS);
+    w25q_wait_ready();
+    return true;
+}
+
+/* Program the 256-byte page at address, a multiple of 256. */
+static bool w25q_program_page(uint32_t address, const uint8_t *data)
+{
+    if (!w25q_in_disk(address)) {
+        return false;
+    }
+    w25q_write_enable();
+    w25q_begin(W25Q_PAGE_PROGRAM, address);
+    for (unsigned i = 0; i < W25Q_PAGE_SIZE; i++) {
+        spi1_xfer(data[i]);
+    }
+    gpio_set(GPIOB, PIN_FLASH_CS);
+    w25q_wait_ready();
+    return true;
+}
+
+bool w25q_write_block(uint32_t address, const uint8_t *data)
+{
+    if (!w25q_erase_sector(address)) {
+        return false;
+    }
+    for (unsigned offset = 0; offset < W25Q_BLOCK_SIZE; offset += W25Q_PAGE_SIZE) {
+        if (!w25q_program_page(address + offset, data + offset)) {
+            return false;
+        }
+    }
+    return true;
 }

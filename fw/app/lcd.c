@@ -2,8 +2,9 @@
  * ST7735 display, 160 x 80, on SPI1 next to the W25Q64 (spi.c): CS PA4, D/C PD5, RES PD6, backlight TIM1_CH1 on
  * PA8. The stock application leaves all of it to the Miniware bootloader (docs/mhp50.md 1.5); this does it all as the
  * bootloader does (docs/mhp50.md 1.7). A line of text goes out one row of pixels at a time, each row its own transfer
- * that ends with CS high, and board_idle() runs between the rows (in the application it polls USB): the host's next
- * control transfer does not wait out the whole line, and a W25Q64 read (REQ_SPI_READ) never meets a display transfer half done.
+ * that ends with CS high, and board_idle() runs between the rows (in the application it does the USB work on the
+ * W25Q64): a USB request that needs the W25Q64 does not wait out the whole line, and never meets a display transfer
+ * half done.
  */
 
 #include <stdbool.h>

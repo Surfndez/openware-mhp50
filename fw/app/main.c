@@ -5,20 +5,27 @@
  * reads of the external W25Q64, reset, clearing the fault record. Whatever faults ends in fault.c, which resets into
  * the loader.
  *
+ * Over the same USB the host sees the stock disk (msc.c) and writes profile files onto it; the firmware reads the
+ * disk only (disk.c): it logs the G-code files at the start and again once the host has stopped writing for a second.
+ * USB runs in its interrupt; what needs SPI1 (the W25Q64 reads and writes) waits for the main loop and board_idle().
+ *
  * Nothing here drives the heater (PB1, PB13, PD4), the input switches (PC6, PC7), PC0-PC2 or the fan (PA1).
  */
 
 #include "adc.h"
 #include "board.h"
+#include "disk.h"
 #include "fonts.h"
 #include "lcd.h"
 #include "log.h"
 #include "mhp50.h"
 #include "module.h"
+#include "msc.h"
 #include "usb.h"
 #include "spi.h"
 
 #define REPORT_PERIOD_MS    1000u
+#define DISK_SETTLE_MS      1000u           /* no block written for this long: the host is done, the disk is read again */
 #define LINE_LEN            32u             /* a screen line: 26 characters of 6 px fit 160 px */
 
 /* pwr_select_input 0x08016DF8: the stock's input sources */
@@ -36,6 +43,11 @@ void SysTick_Handler(void)
     ticks_ms++;
 }
 
+void USB_LP_CAN1_RX0_IRQHandler(void)
+{
+    usb_poll();
+}
+
 static bool app_in_request(const struct usb_setup *s, uint8_t *reply, uint16_t *len)
 {
     uint32_t address = usb_setup_addr(s);
@@ -51,6 +63,11 @@ static bool app_in_request(const struct usb_setup *s, uint8_t *reply, uint16_t *
 static const struct usb_config usb_config = {
     .mode = MODE_APP,
     .in_request = app_in_request,
+    .config_descr = msc_config_descr,
+    .configured = msc_configured,
+    .class_request = msc_class_request,
+    .transfer_done = msc_transfer_done,
+    .halt_cleared = msc_halt_cleared,
 };
 
 static char *put_str(char *p, const char *s)
@@ -162,15 +179,18 @@ static void report(void)
                lines[0], lines[1], lines[2], lines[3], lines[4], lines[5]);
 }
 
-/* The waits of the display and module drivers keep EP0 served. */
+/* The waits of the display and module drivers do the USB work that needs SPI1: the display is between transfers. */
 void board_idle(void)
 {
-    usb_poll();
+    usb_work();
+    msc_work();
 }
 
 int main(void)
 {
     uint32_t next_report_ms = REPORT_PERIOD_MS;
+    uint32_t blocks_seen = 0, last_write_ms = 0;
+    bool rescan = false;
 
     iwdg_kick();
     systick_start(true);
@@ -182,11 +202,23 @@ int main(void)
     adc_init();
     module_init();
     log_printf("init: panel rev %u, adc offset %d\n", lcd_panel_rev(), adc_offset());
+    disk_scan();
     iwdg_kick();
     usb_init(&usb_config);
+    usb_irq_enable();
     for (;;) {
         iwdg_kick();
-        usb_poll();
+        usb_work();
+        msc_work();
+        if (msc_blocks_written() != blocks_seen) {
+            blocks_seen = msc_blocks_written();
+            last_write_ms = ticks_ms;
+            rescan = true;
+        }
+        if (rescan && ticks_ms - last_write_ms >= DISK_SETTLE_MS) {
+            rescan = false;
+            disk_scan();
+        }
         if ((int32_t)(ticks_ms - next_report_ms) >= 0) {
             report();
             next_report_ms += REPORT_PERIOD_MS;

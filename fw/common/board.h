@@ -40,7 +40,8 @@ void delay_us(uint32_t us);
 void delay_ms(uint32_t ms);
 
 /* Drivers call it while they wait, between transfers that may be split; an image that links such a driver defines it
- * (the application: fw/app/main.c, where it polls USB). */
+ * (the application: fw/app/main.c, where it runs the USB work that needs SPI1: a deferred W25Q64 read and a disk
+ * block read or write; a block write erases and programs 4 KB, tens of ms and up to about 0.45 s). */
 void board_idle(void);
 
 /* One 150 ms beep of the buzzer on PB8, driven as a GPIO at 2 kHz. */

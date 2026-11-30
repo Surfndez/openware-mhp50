@@ -9,8 +9,9 @@
  * The EEPROM gets reset pulses, Read ROM, Skip ROM and Read Memory: nothing that writes it. The stock goes on to
  * measure the heater resistance through PB13; that is left out.
  *
- * A detection takes tens of milliseconds, too long for the main loop's USB polling to wait: board_idle() runs between
- * the 1-Wire bytes (in the application it polls USB), where the line idles high and its timing has no upper limit, and through the adapter's settling time.
+ * A detection takes tens of milliseconds, too long for the USB work on the W25Q64 to wait: board_idle() runs between
+ * the 1-Wire bytes, where the line idles high and its timing has no upper limit, and through the adapter's settling
+ * time. Interrupts are off only inside the timing-critical microseconds of a slot, so the USB interrupt is served.
  */
 
 #include "module.h"
@@ -122,7 +123,9 @@ static bool ow_sense(void)
 
 /*
  * ow_reset_presence 0x08024262: 500 us low, then the chip must pull the line low within 250 us and let it go before
- * 240 us more. Interrupts are off from the release on (at most 0.5 ms), as they are for every byte below.
+ * 240 us more. Interrupts stay on: one only stretches a 2 us step counted below, against a presence of 60 us or more.
+ * Interrupts are off only where the length of a slot decides the bit, a few microseconds, because the USB interrupt
+ * must not wait longer (usb_irq_enable in usb.h).
  */
 static bool ow_reset(void)
 {
@@ -132,47 +135,45 @@ static bool ow_reset(void)
     delay_us(20);
     ow_line(false);
     delay_us(500);
-    __disable_irq();
     ow_line(true);
     delay_us(2);
     while (ow_sense() && ow_sense()) {
         delay_us(2);
         us += 2u;
         if (us > 250u) {
-            __enable_irq();
             return false;
         }
     }
     for (us = 0; us <= 250u && !ow_sense(); us += 2u) {
         delay_us(2);
     }
-    __enable_irq();
     return us < 240u;
 }
 
-/* 0x08029C0C: LSB first, each bit 2 us low, 48 us at its value, 10 us high. */
+/* 0x08029C0C: LSB first, each bit 2 us low, 48 us at its value, 10 us high; interrupts off for the 2 us low. */
 static void ow_write_byte(uint8_t v)
 {
-    __disable_irq();
     for (unsigned i = 0; i < 8u; i++, v >>= 1) {
+        __disable_irq();
         ow_line(false);
         delay_us(2);
         ow_line(v & 1u);
+        __enable_irq();
         delay_us(48);
         ow_line(true);
         delay_us(10);
     }
-    __enable_irq();
 }
 
-/* 0x08023DFC: LSB first, each bit 2 us low, released, sampled 3 us later, 55 us to the next. */
+/* 0x08023DFC: LSB first, each bit 2 us low, released, sampled 3 us later, 55 us to the next; interrupts off from the
+ * low edge to the sample. */
 static uint8_t ow_read_byte(void)
 {
     uint8_t v = 0;
 
-    __disable_irq();
     for (unsigned i = 0; i < 8u; i++) {
         v >>= 1;
+        __disable_irq();
         ow_line(false);
         delay_us(2);
         ow_line(true);
@@ -180,9 +181,9 @@ static uint8_t ow_read_byte(void)
         if (ow_sense()) {
             v |= 0x80u;
         }
+        __enable_irq();
         delay_us(55);
     }
-    __enable_irq();
     return v;
 }
 
