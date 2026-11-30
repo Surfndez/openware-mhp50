@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MHP50 screen prototype</title>
+<style>
+  body { background:#1e1e1e; color:#bbb; margin:0; padding:24px; display:flex; flex-direction:column;
+         align-items:center; gap:22px; font:14px ui-monospace, Menlo, Consolas, "Courier New", monospace; }
+  #row { display:flex; align-items:center; gap:26px; }
+  #bezel { padding:14px; background:#0c0c0c; border-radius:8px; }
+  #lcdbox { width:640px; height:320px; position:relative; overflow:hidden; background:#000; }
+  #lcd { width:160px; height:80px; position:absolute; left:0; top:0; transform:scale(4); transform-origin:0 0; }
+  #lcd .t { position:absolute; overflow:hidden; white-space:nowrap; font:10px/12px ui-monospace, Menlo, Consolas, "Courier New", monospace; }
+  #lcd .t.big { font:700 26px/32px ui-monospace, Menlo, Consolas, "Courier New", monospace; }
+  #lcd .t i { display:inline-block; width:6px; text-align:center; font-style:normal; }
+  #lcd .t.big i { width:16px; }
+  #lcd .r { position:absolute; }
+  #lcd svg { position:absolute; width:6px; height:12px; fill:none; stroke:currentColor; stroke-width:1; }
+  .btn { width:96px; height:170px; border-radius:16px; background:#3a3a3a; border:3px solid #5a5a5a;
+         position:relative; overflow:hidden; cursor:pointer; touch-action:none; user-select:none; }
+  .btn.down { background:#4a4a4a; border-color:#9a9a9a; }
+  .btn .fill { position:absolute; left:0; right:0; bottom:0; height:0; background:#2a8ad6; opacity:.85; }
+  .btn.fired { border-color:#4cd964; }
+  .btn.fired .fill { background:#4cd964; }
+  .ctl { display:flex; gap:34px; align-items:center; }
+  .ctl label { margin-right:8px; cursor:pointer; }
+  .ctl span.k { color:#777; margin-right:10px; }
+</style>
+</head>
+<body>
+<div id="row">
+  <div class="btn" id="bl"><div class="fill"></div></div>
+  <div id="bezel"><div id="lcdbox"><div id="lcd"></div></div></div>
+  <div class="btn" id="br"><div class="fill"></div></div>
+</div>
+<div class="ctl">
+  <div><span class="k">time</span>
+    <label><input type="radio" name="speed" value="1" checked> &times;1</label>
+    <label><input type="radio" name="speed" value="10"> &times;10</label>
+    <label><input type="radio" name="speed" value="60"> &times;60</label></div>
+  <div><span class="k">socket</span>
+    <label><input type="radio" name="plate" value="plate" checked> plate</label>
+    <label><input type="radio" name="plate" value="none"> none</label>
+    <label><input type="radio" name="plate" value="iron"> soldering iron</label></div>
+  <div><span class="k">power</span>
+    <label><input type="radio" name="power" value="dc" checked> DC jack</label>
+    <label><input type="radio" name="power" value="usb"> USB</label></div>
+</div>
+
+<script>
+"use strict";
+/* ---------- constants (docs/UI.md, docs/SPEC.md) ---------- */
+const COL = { yellow:"#ffd400", white:"#ffffff", grey:"#7a7a7a", cyan:"#35c4ff",
+              red:"#ff3b30", green:"#34d058", black:"#000000" };
+const TOL = 2.0;          // P150, +-2.0 C
+const SETTLE_RAMP = 5;    // P151, s
+const SETTLE_HOLD = 20;   // P152, s
+const GIVE_UP = 120;      // s beyond the planned time of a step
+const AMBIENT = 24;
+const TAP_MIN_MS = 80, HOLD_MS = 700;
+
+/* ---------- simulated disk: four programs ---------- */
+// Steps: ramp = K203 (target, seconds), hold = K107, cool = K201 (wait until the plate is at or below target).
+const PROGRAMS = [
+  { file:"reflow.gcode", name:"Stock reflow",
+    steps:[ {type:"ramp", target:100, secs:60}, {type:"ramp", target:135, secs:60}, {type:"hold", target:165, secs:60} ] },
+  { file:"leadfree.gcode", name:"Lead-free",
+    steps:[ {type:"ramp", target:150, secs:60}, {type:"hold", target:165, secs:60}, {type:"ramp", target:235, secs:40},
+            {type:"hold", target:235, secs:45}, {type:"ramp", target:60, secs:300} ] },   // last one is K203 S60 M5
+  { file:"dry80.gcode", name:"Dry 80C",
+    steps:[ {type:"ramp", target:80, secs:60}, {type:"hold", target:80, secs:1200}, {type:"cool", target:50, secs:0} ] },
+  { file:"rework_v2.gcode", name:null, bad:5, steps:[] }
+];
+// The empty-disk screen is not reachable from the page; open the file with #empty to see it.
+const DISK = location.hash === "#empty" ? [] : PROGRAMS;
+
+/* ---------- state ---------- */
+const S = {
+  T: AMBIENT, sp: 0, plate: "plate", power: "dc", speed: 1,
+  screen: "manual", spPlate: 100, spIron: 300,
+  sel: 0, view: 0,
+  heat: null,        // { kind:"manual"|"prog", t, T0, R }
+  end: null,         // result screen
+  lastFault: null, msg: null
+};
+// Conditions that the browser page cannot reach with its two switches; set from the console (window.sim).
+const H = { volts: 19, contact: true, tilt: true, maxRate: 1.5, plateMax: 400 };
+
+/* ---------- helpers ---------- */
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+function fmtD(s, mode) {                       // "42 s" under 100 s, then "7 min"
+  s = mode === "round" ? Math.round(s) : mode === "floor" ? Math.floor(s) : Math.ceil(s);
+  return s < 100 ? s + " s" : Math.round(s / 60) + " min";
+}
+function mmss(s) { s = Math.ceil(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+const planTotal = p => p.steps.reduce((a, s) => a + s.secs, 0);
+const planMax = p => Math.max(...p.steps.map(s => s.target));
+const progTitle = p => p.name || p.file;
+function summary(p) {
+  return p.steps.length + " steps, up to " + planMax(p) + "C, " + fmtD(planTotal(p), "round");
+}
+const curProg = () => DISK[S.sel];
+
+/* ---------- start conditions ---------- */
+// Reasons known in advance; the "start" label disappears and the message bar says why.
+function noStart(prog) {
+  if (prog && prog.bad) return "Bad program, line " + prog.bad;
+  if (S.plate === "none") return "Put a plate on to start";
+  if (S.plate === "iron") return "This tip cannot heat yet";
+  if (S.power === "usb") return "USB power cannot heat";
+  if (H.volts < 8) return "Power too low to heat";
+  if (prog) {
+    const i = prog.steps.findIndex(s => s.target > H.plateMax);
+    if (i >= 0) return "Line " + (i + 2) + " asks too much heat";
+  }
+  return null;
+}
+
+function attemptStart(prog) {
+  S.msg = null; S.lastFault = null;
+  if (noStart(prog)) return;
+  // The two refusals found only at the moment of start.
+  if (!H.contact) { S.msg = { t: "No plate contact", c: COL.red }; return; }
+  if (!H.tilt)    { S.msg = { t: "Tilt sensor is dead", c: COL.red }; return; }
+  if (!prog) {
+    S.heat = { kind: "manual", t: 0, T0: S.T };
+    S.sp = S.spPlate;
+  } else {
+    S.heat = { kind: "prog", t: 0, T0: S.T, prog, R: { i: -1, planDone: 0 } };
+    S.sp = S.T;
+    S.screen = "run"; S.view = 0;
+    enterStep(0); stepRun(0);
+  }
+}
+
+/* ---------- program run ---------- */
+function enterStep(i) {
+  const R = S.heat.R, st = S.heat.prog.steps[i];
+  R.i = i; R.ts = 0; R.settle = 0; R.inHold = false; R.holdT = 0;
+  R.sp0 = S.sp;
+  R.below = st.type !== "cool" && st.target < S.T;   // target below the plate at the start: by time only
+  R.text = ""; R.right = ""; R.full = false;
+}
+function planLeft() {
+  const H_ = S.heat, R = H_.R, p = H_.prog;
+  let done = 0;
+  for (let k = 0; k < R.i; k++) done += p.steps[k].secs;
+  const st = p.steps[R.i];
+  if (st.type === "ramp") done += Math.min(R.ts, st.secs);
+  else if (st.type === "hold") done += Math.min(R.holdT, st.secs);
+  return { left: Math.max(0, planTotal(p) - done), frac: planTotal(p) ? done / planTotal(p) : 1 };
+}
+function behind(limit) {
+  const R = S.heat.R;
+  if (R.ts >= limit) return failRun("Step " + (R.i + 1) + " was too slow", "It stuck at " + Math.round(S.T) + "C", true);
+  R.text = "Behind: stops in " + mmss(limit - R.ts); R.full = true;
+  return false;
+}
+function stepRun(dt) {
+  const Hh = S.heat, R = Hh.R, p = Hh.prog, st = p.steps[R.i];
+  Hh.t += dt; R.ts += dt; R.full = false;
+  let adv = false;
+  if (st.type === "ramp") {
+    if (R.ts < st.secs) {
+      S.sp = R.sp0 + (st.target - R.sp0) * R.ts / st.secs;
+      R.text = st.target >= R.sp0 ? "Warming up" : "Cooling down";
+    } else {
+      S.sp = st.target;
+      if (R.below) adv = true;                         // no wait, no limit
+      else if (Math.abs(S.T - st.target) <= TOL) {
+        R.settle += dt; R.text = "Settling, " + fmtD(SETTLE_RAMP - R.settle);
+        if (R.settle >= SETTLE_RAMP) adv = true;
+      } else {
+        R.settle = 0;
+        if (behind(st.secs + GIVE_UP + SETTLE_RAMP)) return;
+      }
+    }
+  } else if (st.type === "hold") {
+    S.sp = st.target;
+    if (R.inHold || R.below) {
+      R.holdT += dt;
+      if (R.holdT >= st.secs) adv = true;
+      else R.text = (!R.inHold && S.T > st.target + TOL) ? "Cooling down" : "Holding, " + fmtD(st.secs - R.holdT);
+    } else if (Math.abs(S.T - st.target) <= TOL) {
+      R.settle += dt; R.text = "Settling, " + fmtD(SETTLE_HOLD - R.settle);
+      if (R.settle >= SETTLE_HOLD) { R.inHold = true; R.holdT = 0; }
+      else if (R.ts >= st.secs + GIVE_UP + SETTLE_HOLD) { failRun("Step " + (R.i + 1) + " was too slow", "It stuck at " + Math.round(S.T) + "C", true); return; }
+    } else {
+      R.settle = 0;
+      if (R.ts >= st.secs) { if (behind(st.secs + GIVE_UP + SETTLE_HOLD)) return; }
+      else R.text = S.T < st.target ? "Warming up" : "Cooling down";
+    }
+  } else {                                             // K201, no limit
+    S.sp = 0;
+    if (S.T <= st.target) adv = true;
+    else { R.text = "Cooling to " + st.target + "C"; R.full = true; }
+  }
+  if (adv) {
+    if (R.i + 1 < p.steps.length) { enterStep(R.i + 1); stepRun(0); }
+    else finishRun();
+    return;
+  }
+  const pl = planLeft();
+  R.right = R.full ? "" : fmtD(pl.left) + " left";
+}
+function finishRun() {
+  const Hh = S.heat;
+  endRun({ title: progTitle(Hh.prog) + " is done", tc: COL.green, bottom: "Took " + fmtD(Hh.t, "round"), bc: COL.green, frac: 1 });
+}
+function failRun(title, bottom, alarm) {
+  endRun({ title, tc: COL.red, bottom: bottom || ("Ran " + fmtD(S.heat.t, "round")), bc: alarm ? COL.red : COL.white, alarm: !!alarm });
+  return true;
+}
+function endRun(e) {
+  const Hh = S.heat;
+  if (e.frac === undefined) e.frac = Hh.kind === "prog" ? planLeft().frac : manFrac();
+  e.kind = Hh.kind;
+  if (e.alarm) S.lastFault = e.title; else S.lastFault = null;
+  S.end = e; S.heat = null; S.sp = 0; S.screen = "end"; S.msg = null;
+}
+function manFrac() {
+  const Hh = S.heat, sp = S.spPlate;
+  if (Math.abs(sp - Hh.T0) < TOL) return 1;
+  return clamp((S.T - Hh.T0) / (sp - Hh.T0), 0, 1);
+}
+function stopHand() { if (S.heat) failRun("Stopped by hand", null, false); }
+
+/* ---------- physics ---------- */
+function phys(dt) {
+  const Hh = S.heat;
+  if (Hh) {
+    if (Hh.kind === "prog") stepRun(dt);
+    else { Hh.t += dt; S.sp = S.spPlate; }
+  }
+  const on = S.heat && S.sp > 0;
+  const loss = 0.0015 * (S.T - AMBIENT);
+  const net = H.maxRate * (1 - (S.T - AMBIENT) / 600);       // plate slows a little as it gets hot
+  let p = 0;
+  if (on) p = clamp(0.6 * (S.sp - S.T) + loss, 0, net + loss);
+  S.T += (p - loss) * dt;
+  if (S.T < AMBIENT) S.T = AMBIENT;
+}
+function advance(sec) {
+  while (sec > 1e-9) { const h = Math.min(0.1, sec); phys(h); sec -= h; }
+}
+
+/* ---------- navigation / buttons ---------- */
+function go(screen) { S.screen = screen; S.msg = null; S.view = 0; }
+function adj(d) {
+  const k = S.plate === "iron" ? "spIron" : "spPlate";
+  S[k] = clamp(S[k] + d, 50, 350);
+  if (S.heat && S.heat.kind === "manual") S.heat.T0 = S.T;
+}
+function listMove(d) {                          // list with a selection
+  S.sel = clamp(S.sel + d, 0, DISK.length - 1);
+  if (S.sel < S.view) S.view = S.sel;
+  if (S.sel > S.view + 3) S.view = S.sel - 3;
+  S.msg = null;
+}
+function viewMove(d, n) { S.view = clamp(S.view + d, 0, Math.max(0, n - 4)); }
+const NONE = ["", null];
+
+function buttons() {
+  const heating = S.heat && S.heat.kind === "manual";
+  switch (S.screen) {
+    case "manual":
+      return {
+        L: { tap: ["colder", () => adj(-5)], hold: heating ? NONE : ["files", () => { S.sel = Math.min(S.sel, Math.max(0, DISK.length - 1)); go("files"); }] },
+        R: { tap: ["hotter", () => adj(5)],
+             hold: heating ? ["stop", stopHand] : (noStart(null) ? NONE : ["start", () => attemptStart(null)]) } };
+    case "files":
+      if (!DISK.length) return { L: { tap: NONE, hold: ["manual", () => go("manual")] }, R: { tap: NONE, hold: NONE } };
+      return {
+        L: { tap: ["up", () => listMove(-1)], hold: curProg().bad ? NONE : ["steps", () => go("steps")] },
+        R: { tap: ["down", () => listMove(1)], hold: noStart(curProg()) ? NONE : ["start", () => attemptStart(curProg())] } };
+    case "steps":
+      return {
+        L: { tap: ["up", () => viewMove(-1, curProg().steps.length)], hold: ["manual", () => go("manual")] },
+        R: { tap: ["down", () => viewMove(1, curProg().steps.length)],
+             hold: noStart(curProg()) ? NONE : ["start", () => attemptStart(curProg())] } };
+    case "run":
+      return { L: { tap: ["steps", () => go("runsteps")], hold: NONE }, R: { tap: NONE, hold: ["stop", stopHand] } };
+    case "runsteps":
+      return {
+        L: { tap: ["up", () => viewMove(-1, S.heat.prog.steps.length)], hold: ["now", () => go("run")] },
+        R: { tap: ["down", () => viewMove(1, S.heat.prog.steps.length)], hold: ["stop", stopHand] } };
+    case "end": {
+      const back = ["back", () => { const k = S.end.kind; S.end = null; go(k === "prog" ? "files" : "manual"); }];
+      return { L: { tap: back, hold: NONE }, R: { tap: back, hold: NONE } };
+    }
+  }
+}
+function press(side, kind) {
+  const b = buttons(); const a = b[side][kind];
+  if (a && a[1]) a[1]();
+  paint();
+}
+
+/* ---------- screen composition ---------- */
+function plateName() { return S.plate === "plate" ? "BS50_1" : S.plate === "iron" ? "SA115" : ""; }
+const showT = () => S.plate === "plate";
+
+function compose() {
+  const f = { title: ["", "", COL.yellow], field: null, msg: ["", "", COL.white], bar: null, big: null, line2: "" };
+  const prog = curProg();
+  switch (S.screen) {
+    case "manual": {
+      f.title = ["Manual heating", plateName(), COL.yellow];
+      f.num = true; f.big = showT() ? S.T : null;
+      f.line2 = "set to " + (S.plate === "iron" ? S.spIron : S.spPlate) + "C";
+      if (S.heat) {
+        const sp = S.spPlate, d = S.T - sp;
+        let l = "Heating up", c = COL.white;
+        if (Math.abs(d) <= TOL) { l = "At temperature"; c = COL.green; } else if (d > 0) l = "Cooling down";
+        f.msg = [l, "for " + fmtD(S.heat.t, "floor"), c];
+        f.bar = Math.abs(d) <= TOL ? 1 : manFrac();
+      } else if (noStart(null)) f.msg = [noStart(null), "", COL.white];
+      else if (S.msg) f.msg = [S.msg.t, "", S.msg.c];
+      else if (S.lastFault) f.msg = [S.lastFault, "", COL.red];
+      else f.msg = ["Ready to heat", "", COL.white];
+      break;
+    }
+    case "files":
+      if (!DISK.length) {
+        f.title = ["Programs on the disk", "", COL.yellow];
+        f.msg = ["Copy a .gcode file by USB", "", COL.white];
+        f.empty = "none yet";
+      } else {
+        f.title = [progTitle(prog), "", COL.yellow];
+        f.rows = DISK.map(p => ({ icon: null, text: p.name || p.file, bad: !!p.bad }));
+        f.sel = S.sel; f.n = DISK.length; f.view = S.view;
+        f.msg = progMsg(prog);
+      }
+      break;
+    case "steps":
+      f.title = [progTitle(prog), "", COL.yellow];
+      f.rows = stepRows(prog); f.n = prog.steps.length; f.view = S.view; f.sel = -1;
+      f.msg = progMsg(prog);
+      break;
+    case "run": case "runsteps": {
+      const Hh = S.heat, R = Hh.R, p = Hh.prog;
+      f.title = [p.name, "step " + (R.i + 1) + " of " + p.steps.length, COL.yellow];
+      if (S.screen === "run") { f.num = true; f.big = showT() ? S.T : null; f.line2 = "to " + p.steps[R.i].target + "C"; }
+      else { f.rows = stepRows(p); f.n = p.steps.length; f.view = S.view; f.sel = R.i; }
+      f.msg = [R.text, R.right, COL.white];
+      f.bar = planLeft().frac;
+      break;
+    }
+    case "end": {
+      const e = S.end;
+      f.title = [e.title, "", e.tc];
+      f.num = true; f.big = showT() ? S.T : null;
+      f.line2 = showT() && S.T > 50 ? "cooling" : "";
+      f.msg = [e.bottom, "", e.bc];
+      f.bar = e.frac;
+      break;
+    }
+  }
+  return f;
+}
+function progMsg(prog) {
+  const r = noStart(prog);
+  if (r) return [r, "", prog.bad ? COL.red : COL.white];
+  if (S.msg) return [S.msg.t, "", S.msg.c];
+  return [summary(prog), "", COL.white];
+}
+function stepRows(p) {
+  return p.steps.map(s => {
+    if (s.type === "ramp") return { icon: "up", text: " " + s.target + "C " + mmss(s.secs) };
+    if (s.type === "hold") return { icon: "flat", text: " " + s.target + "C " + mmss(s.secs) };
+    return { icon: "down", text: " " + s.target + "C" };
+  });
+}
+
+/* ---------- painting (logical 160 x 80 pixels, scaled by CSS) ---------- */
+const ICONS = {   // the six 6 x 12 icons of docs/UI.md
+  up:   '<path d="M0.5 9L5.5 3"/>',
+  flat: '<path d="M0.5 6H5.5"/>',
+  down: '<path d="M0.5 3L5.5 9"/>',
+  fan:  '<circle cx="3" cy="6" r="1"/><path d="M3 5C2 2 4 1 4 3M4 6C7 6 6 8 4 7M3 7C3 10 1 9 2 7"/>',
+  bell: '<path d="M1 8C1 3 5 3 5 8ZM0.5 8H5.5M3 9.5V10.5"/>',
+  lamp: '<circle cx="3" cy="5" r="2.2"/><path d="M2 8.5H4M2 10H4"/>'
+};
+const lcd = document.getElementById("lcd");
+let out = [];
+function rect(x, y, w, h, c) { out.push(`<div class="r" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;background:${c}"></div>`); }
+function text(x, y, w, h, s, fg, bg, big) {
+  s = String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const cw = big ? 16 : 6;
+  const chars = [...s].slice(0, Math.floor(w / cw)).map(c => `<i>${c === " " ? "&nbsp;" : c}</i>`).join("");
+  out.push(`<div class="t${big ? " big" : ""}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;color:${fg};background:${bg || "transparent"}">${chars}</div>`);
+}
+function icon(name, x, y, c) {
+  out.push(`<svg viewBox="0 0 6 12" style="left:${x}px;top:${y}px;color:${c}">${ICONS[name]}</svg>`);
+}
+function lr(y, left, right, fg, x0, cols) {    // text with a right-aligned part
+  right = right || "";
+  const room = cols - right.length - (right ? 1 : 0);
+  text(x0, y, cols * 6, 12, left.slice(0, Math.max(0, room)), fg);
+  if (right) text(x0 + (cols - right.length) * 6, y, right.length * 6, 12, right, fg);
+}
+
+function paint() {
+  const f = compose(), b = buttons();
+  out = [];
+  // title bar and message bar: 26 columns of 6 x 12
+  lr(0, f.title[0], f.title[1], f.title[2], 2, 26);
+  // button columns: the word "tap" / "hold" is written only where there is an action
+  const col = (side, x) => {
+    const put = (kind, y0) => {
+      const a = b[side][kind];
+      if (!a[0]) return;
+      text(x, y0, 36, 12, kind, COL.grey);
+      const lab = a[0], pad = Math.floor((6 - lab.length) / 2);
+      text(x + pad * 6, y0 + 12, 36 - pad * 6, 12, lab, COL.white);
+    };
+    put("tap", 12); put("hold", 36);
+  };
+  col("L", 2); col("R", 122);
+  rect(40, 12, 2, 52, COL.grey); rect(118, 12, 2, 52, COL.grey);
+  // content field 44..115
+  if (f.num) {
+    const digits = f.big === null ? ["-", " ", "-"] : [...String(Math.round(f.big))];
+    const withC = f.big !== null;
+    const w = digits.length * 16 + (withC ? 6 : 0);
+    const x0 = 44 + Math.floor((72 - w) / 2);
+    const red = f.big !== null && f.big > 50;
+    const c = red ? COL.red : COL.white;
+    digits.forEach((d, i) => { if (d !== " ") text(x0 + i * 16, 14, 16, 32, d, c, null, true); });
+    if (withC) text(x0 + digits.length * 16, 16, 6, 12, "C", c);
+    if (f.line2) { const pad = Math.floor((12 - f.line2.length) / 2); text(44 + pad * 6, 48, 72 - pad * 6, 12, f.line2, COL.cyan); }
+  }
+  if (f.empty) text(56, 30, 48, 12, f.empty, COL.white);
+  if (f.rows) {
+    const v = f.view;
+    for (let r = 0; r < 4; r++) {
+      const row = f.rows[v + r]; if (!row) continue;
+      const y = 12 + 12 * r, isSel = (v + r) === f.sel;
+      const fg = isSel ? COL.black : (row.bad ? COL.red : COL.white);
+      const bg = isSel ? (row.bad ? COL.red : COL.white) : null;
+      if (isSel) rect(44, y, 70, 12, bg);
+      if (row.icon) { icon(row.icon, 44, y, fg); text(50, y, 64, 12, row.text, fg); }
+      else text(44, y, 70, 12, row.text, fg);
+    }
+    rect(114, 12, 2, 48, COL.grey);
+    const th = Math.max(4, Math.round(48 * Math.min(1, 4 / f.n)));
+    const ty = 12 + Math.round((48 - th) * (f.n > 4 ? v / (f.n - 4) : 0));
+    rect(114, ty, 2, th, COL.white);
+  }
+  lr(64, f.msg[0], f.msg[1], f.msg[2], 2, 26);
+  if (f.bar !== null && f.bar !== undefined) rect(0, 76, Math.round(160 * clamp(f.bar, 0, 1)), 4, COL.cyan);
+  lcd.innerHTML = out.join("");
+}
+
+/* ---------- physical buttons: tap, hold, 80 ms debounce ---------- */
+function bindButton(el, side) {
+  let down = false, fired = false, t0 = 0, timer = 0, raf = 0;
+  const fill = el.querySelector(".fill");
+  const anim = () => {
+    fill.style.height = (fired ? 100 : clamp((performance.now() - t0) / HOLD_MS, 0, 1) * 100) + "%";
+    if (down && !fired) raf = requestAnimationFrame(anim);
+  };
+  const release = (cancel) => {
+    if (!down) return;
+    down = false; clearTimeout(timer); cancelAnimationFrame(raf);
+    const dt = performance.now() - t0;
+    el.classList.remove("down", "fired"); fill.style.height = "0";
+    if (!fired && !cancel && dt >= TAP_MIN_MS) press(side, "tap");   // under 80 ms is ignored
+  };
+  el.addEventListener("pointerdown", e => {
+    if (down) return;
+    el.setPointerCapture(e.pointerId);
+    down = true; fired = false; t0 = performance.now();
+    el.classList.add("down");
+    timer = setTimeout(() => { fired = true; el.classList.add("fired"); fill.style.height = "100%"; press(side, "hold"); }, HOLD_MS);
+    raf = requestAnimationFrame(anim);
+  });
+  el.addEventListener("pointerup", () => release(false));
+  el.addEventListener("pointercancel", () => release(true));
+}
+bindButton(document.getElementById("bl"), "L");
+bindButton(document.getElementById("br"), "R");
+
+/* ---------- switches and the clock ---------- */
+document.querySelectorAll('input[name="speed"]').forEach(i => i.addEventListener("change", () => { S.speed = +i.value; }));
+document.querySelectorAll('input[name="power"]').forEach(i => i.addEventListener("change", () => {
+  S.power = i.value; S.msg = null;
+  if (S.power === "usb" && S.heat) trip("power");
+  paint();
+}));
+document.querySelectorAll('input[name="plate"]').forEach(i => i.addEventListener("change", () => {
+  S.plate = i.value;
+  if (S.heat && S.plate !== "plate") failRun(S.plate === "none" ? "The plate was removed" : "The plate was changed", null, true);
+  S.msg = null; paint();
+}));
+
+// Protections of the stock firmware; no switch on the page raises them, window.sim.trip(name) does.
+const TRIPS = {
+  plate:  ["Lost the plate", "Check it is seated"],
+  tipped: ["Tipped over", "Put it flat and try again"],
+  hot:    ["Too hot inside", "Let it cool down"],
+  power:  ["Power dropped", "Check the power supply"],
+  tilt:   ["Tilt sensor went quiet", null]
+};
+function trip(k) { if (S.heat && TRIPS[k]) failRun(TRIPS[k][0], TRIPS[k][1], true); }
+
+let last = performance.now();
+setInterval(() => {
+  const n = performance.now();
+  const d = Math.min(0.25, (n - last) / 1000) * S.speed;
+  last = n; advance(d); paint();
+}, 50);
+paint();
+
+// Console handle for the things the page has no control for (and for scripted checks).
+window.sim = { S, H, advance, press, trip, buttons, compose, paint,
+  set(k, v) { H[k] = v; paint(); } };
+</script>
+</body>
+</html>
