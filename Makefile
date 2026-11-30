@@ -1,14 +1,35 @@
-# MHP50 firmware: the permanent USB loader, the application, and flashing over USB.
+# openware-mhp50: the permanent USB loader, the application, and flashing over USB.
 
-CROSS   := /opt/homebrew/bin/arm-none-eabi-
+# Settings of this checkout, not committed (BENCH_HOST, CROSS).
+-include local.mk
+
+CROSS   ?= arm-none-eabi-
 CC      := $(CROSS)gcc
 OBJCOPY := $(CROSS)objcopy
 SIZE    := $(CROSS)size
 
-# The MHP50 sits on USB of this host; tools/mhp50.py runs there.
-BENCH_HOST ?= root@10.31.41.232
+# The MHP50 sits on USB of this computer, where the tools run; with BENCH_HOST=user@host it sits on that host, and
+# the tools are copied there and run over ssh.
+BENCH_HOST ?=
 SSH        := /usr/bin/ssh -o BatchMode=yes
-REMOTE_DIR := /root/mhp50_fw
+REMOTE_DIR := mhp50_fw
+PY         := $(if $(BENCH_HOST),.venv/bin/python,python3)
+
+# on_bench FILES,COMMAND[,SSH_FLAGS]: run COMMAND where the plate is, after copying FILES there (rsync -R keeps the
+# repository layout under REMOTE_DIR).
+on_bench = $(if $(BENCH_HOST),rsync -aR -e '$(SSH)' $(1) $(BENCH_HOST):$(REMOTE_DIR)/ && \
+    $(SSH) $(3) $(BENCH_HOST) "cd $(REMOTE_DIR) && $(2)",$(2))
+
+# Files of others the build and `make stock` need; they are not in the repository, make downloads them.
+# Three CH32F20x headers of the WCH EVT, pinned to one commit of github.com/openwch/ch32f20x.
+WCH_URL   := https://raw.githubusercontent.com/openwch/ch32f20x/d54bae0574c23504c31c40f036718d4320962950/EVT/EXAM
+WCH_FILES := vendor/wch/ch32f20x.h vendor/wch/core_cm3.h vendor/wch/system_ch32f20x.h
+vendor/wch/ch32f20x.h:        URL := $(WCH_URL)/SRC/StdPeriphDriver/inc/ch32f20x.h
+vendor/wch/core_cm3.h:        URL := $(WCH_URL)/SRC/CMSIS/core_cm3.h
+vendor/wch/system_ch32f20x.h: URL := $(WCH_URL)/ADC/ADC_DMA/system_ch32f20x.h
+# The stock firmware as Miniware publishes it on its forum (docs/SPEC.md 2).
+MINIWARE_ZIPS := $(addprefix vendor/miniware/,MHP50APPV101.zip MHP50APPV201.zip MHP50APPV302.zip)
+$(MINIWARE_ZIPS): URL = https://forum.minidso.com/forumdownload/$(notdir $@)
 
 BUILD := build
 
@@ -33,20 +54,22 @@ FORCE:
 
 .DEFAULT_GOAL := help
 
-.PHONY: help loader app install stock bench-env flash info log log-follow fault dump clean FORCE
+.PHONY: help loader app miniware install stock bench-env flash info log log-follow fault dump clean FORCE
 
 help:
 	@echo "make loader     build $(LOADER_HEX): the loader (flash 0x08010000-0x08011FFF), in the form of the stock Miniware hex"
 	@echo "make app        build $(APP_HEX): the application (flash 0x08012000-0x08052FFF)"
-	@echo "make install    copy the loader onto the DFU disk of the plate (plugged in with A held) through $(BENCH_HOST); once"
+	@echo "make miniware   download the stock Miniware firmware into vendor/miniware/ (make stock fetches the V3.02 zip itself)"
+	@echo "make clean      remove build output"
+	@echo "BENCH_HOST=user@host runs the targets below on that host over ssh; empty (default): on this computer. Put it in local.mk"
+	@echo "make install    copy the loader onto the DFU disk of the plate (plugged in with A held; Linux, root); once"
 	@echo "make stock      put the stock APP V3.02 and UI V2.01 back through the same DFU disk"
-	@echo "make flash      build the app and flash it over USB through the loader, through $(BENCH_HOST) (BENCH_HOST=user@host to change)"
+	@echo "make flash      build the app and flash it over USB through the loader"
 	@echo "make info       print what the plate reports over USB (loader or app, build id)"
 	@echo "make log        print the application log kept in the plate RAM"
 	@echo "make log-follow follow the application log over USB (Ctrl-C to stop)"
 	@echo "make fault      print the recorded fault of the application, if any"
 	@echo "make dump       read the bootloader, the option bytes, the UID and the W25Q64 into vendor/miniware/dump/ (the app must run)"
-	@echo "make clean      remove build output"
 
 loader: $(LOADER_HEX)
 	@$(SIZE) $(BUILD)/loader/mhp50_loader.elf
@@ -67,10 +90,10 @@ $(BUILD)/$(1)/objcopy.hex: $(BUILD)/$(1)/mhp50_$(1).elf
 $(BUILD)/$(1)/mhp50_$(1).hex: $(BUILD)/$(1)/objcopy.hex tools/mkhex.py
 	python3 tools/mkhex.py $$@ $$<
 
-$(BUILD)/$(1)/%.o: fw/$(1)/%.c | $(BUILD)/$(1)
+$(BUILD)/$(1)/%.o: fw/$(1)/%.c | $(BUILD)/$(1) $(WCH_FILES)
 	$$(CC) $$(CFLAGS) -c $$< -o $$@
 
-$(BUILD)/$(1)/%.o: fw/common/%.c | $(BUILD)/$(1)
+$(BUILD)/$(1)/%.o: fw/common/%.c | $(BUILD)/$(1) $(WCH_FILES)
 	$$(CC) $$(CFLAGS) -c $$< -o $$@
 
 $(BUILD)/$(1):
@@ -83,56 +106,54 @@ endef
 $(eval $(call image_rules,loader,LOADER))
 $(eval $(call image_rules,app,APP))
 
-# ---- Bench host ------------------------------------------------------------------
+# ---- Downloads -------------------------------------------------------------------
+
+$(WCH_FILES) $(MINIWARE_ZIPS):
+	curl -fsSL --create-dirs -o $@.part $(URL) && mv $@.part $@
+
+miniware: $(MINIWARE_ZIPS)
+
+# ---- On the plate ----------------------------------------------------------------
 
 # The stock files, in the order the Miniware readme gives.
 STOCK_ZIP := vendor/miniware/MHP50APPV302.zip
 STOCK_HEX := MHP50APPV302_Part1.hex MHP50APPV302_Part2.hex MHP50UIV201.hex
 
 install: loader
-	rsync -aR -e '$(SSH)' tools/dfu.sh $(LOADER_HEX) $(BENCH_HOST):$(REMOTE_DIR)/
-	$(SSH) $(BENCH_HOST) 'sh $(REMOTE_DIR)/tools/dfu.sh $(REMOTE_DIR)/$(LOADER_HEX)'
+	$(call on_bench,tools/dfu.sh $(LOADER_HEX),sh tools/dfu.sh $(LOADER_HEX))
 
-stock:
+stock: $(STOCK_ZIP)
 	rm -rf build/stock && mkdir -p build/stock
 	unzip -jq $(STOCK_ZIP) $(addprefix MHP50APPV302/,$(STOCK_HEX)) -d build/stock
-	rsync -aR -e '$(SSH)' tools/dfu.sh build/stock $(BENCH_HOST):$(REMOTE_DIR)/
-	for f in $(STOCK_HEX); do $(SSH) $(BENCH_HOST) "sh $(REMOTE_DIR)/tools/dfu.sh $(REMOTE_DIR)/build/stock/$$f" || exit 1; done
+	for f in $(STOCK_HEX); do $(call on_bench,tools/dfu.sh build/stock/$$f,sh tools/dfu.sh build/stock/$$f) || exit 1; done
 
-# Create the venv with pyusb on the host once.
+# Create the venv with pyusb on BENCH_HOST once; nothing to do on this computer.
 bench-env:
-	$(SSH) $(BENCH_HOST) 'mkdir -p $(REMOTE_DIR) && cd $(REMOTE_DIR) && \
+	$(if $(BENCH_HOST),$(SSH) $(BENCH_HOST) 'mkdir -p $(REMOTE_DIR) && cd $(REMOTE_DIR) && \
 	    { test -x .venv/bin/python || python3 -m venv .venv; } && \
-	    { .venv/bin/python -c "import usb.core; usb.core.find()" 2>/dev/null || .venv/bin/pip install pyusb; }'
+	    { .venv/bin/python -c "import usb.core; usb.core.find()" 2>/dev/null || .venv/bin/pip install pyusb; }')
 
-# rsync -R keeps the repository layout under $(REMOTE_DIR).
 flash: $(APP_HEX) bench-env
-	rsync -aR -e '$(SSH)' tools/mhp50.py $(APP_HEX) $(BENCH_HOST):$(REMOTE_DIR)/
-	$(SSH) $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py flash $(APP_HEX)'
+	$(call on_bench,tools/mhp50.py $(APP_HEX),$(PY) tools/mhp50.py flash $(APP_HEX))
 
 info: bench-env
-	rsync -aR -e '$(SSH)' tools/mhp50.py $(BENCH_HOST):$(REMOTE_DIR)/
-	$(SSH) $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py info'
+	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py info)
 
 log: bench-env
-	rsync -aR -e '$(SSH)' tools/mhp50.py $(BENCH_HOST):$(REMOTE_DIR)/
-	$(SSH) $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py log'
+	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py log)
 
 # ssh -tt: a pty on the host even without a local terminal, so Ctrl-C or a dropped connection ends
 # mhp50.py there instead of leaving it polling the plate.
 log-follow: bench-env
-	rsync -aR -e '$(SSH)' tools/mhp50.py $(BENCH_HOST):$(REMOTE_DIR)/
-	$(SSH) -tt $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py log -f'
+	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py log -f,-tt)
 
 fault: bench-env
-	rsync -aR -e '$(SSH)' tools/mhp50.py $(BENCH_HOST):$(REMOTE_DIR)/
-	$(SSH) $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py fault'
+	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py fault)
 
 dump: bench-env
-	rsync -aR -e '$(SSH)' tools/mhp50.py $(BENCH_HOST):$(REMOTE_DIR)/
-	$(SSH) $(BENCH_HOST) 'cd $(REMOTE_DIR) && .venv/bin/python tools/mhp50.py dump vendor/miniware/dump'
-	mkdir -p vendor/miniware/dump
-	rsync -a -e '$(SSH)' $(BENCH_HOST):$(REMOTE_DIR)/vendor/miniware/dump/ vendor/miniware/dump/
+	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py dump vendor/miniware/dump)
+	$(if $(BENCH_HOST),mkdir -p vendor/miniware/dump && \
+	    rsync -a -e '$(SSH)' $(BENCH_HOST):$(REMOTE_DIR)/vendor/miniware/dump/ vendor/miniware/dump/)
 
 clean:
 	rm -rf build

@@ -12,3 +12,6 @@ re/*/ghidra/
 .venv/
 build/
 __pycache__/
+vendor/miniware/
+vendor/wch/
+local.mk

@@ -1,6 +1,6 @@
-# Agent Instructions — mhp50_fw
+# Agent Instructions — openware-mhp50
 
-Своя прошивка для плитки Miniware MHP50. Цель и решения владельца — `docs/SPEC.md` (раздел «Решения»
+Своя прошивка для плитки Miniware MHP50, готовится к публикации под MIT (`LICENSE`); чужое в git не кладём. Цель и решения владельца — `docs/SPEC.md` (раздел «Решения»
 читать перед любой работой), разбор родной прошивки — `docs/mhp50.md`. Образец того же пути для другого
 устройства Miniware — `~/Data/Projects/ts1c_fw`.
 
@@ -21,14 +21,19 @@
   `fault [--clear]`; `tools/dfu.sh` — копирует HEX на диск `MHP50_DFU` и печатает, во что загрузчик его
   переименовал; `tools/mkhex.py` — HEX от objcopy в форму родного файла (записи по 16 байт в выровненных
   строках, типы 04 и 05, CRLF)
-- `vendor/wch/` — заголовки EVT WCH для CH32F20x без изменений (`-DCH32F20x_D8W`)
-- `vendor/miniware/` — родные прошивки Miniware в том виде, в каком скачаны; `dump/` — снятое с плитки пробником
+- `vendor/wch/` — три заголовка EVT WCH для CH32F20x без изменений (`-DCH32F20x_D8W`); `make` скачивает их с
+  github.com/openwch/ch32f20x на зафиксированном коммите, в git не входят
+- `vendor/miniware/` — родные прошивки Miniware в том виде, в каком скачаны (`make miniware`, с форума); `dump/` —
+  снятое с плитки `make dump`; в git не входят. Дампы плитки владельца — в локальной ветке `dumps` (одни
+  файлы `vendor/miniware/dump/`, без общей истории с `main`); её не пушить
 - `re/platform/`, `re/heating/`, `re/boot/` — скрипты разбора (платформа приложения; нагрев; загрузчик по дампу) и
   таблицы имён функций для Ghidra;
   их выходы (`out*/`), образы (`bin/`), проекты Ghidra (`ghidra/`) и справочники (`ref/`, `web/`) в git не входят
 - `Makefile` — `make help`; сборка `make loader`, `make app`; на плитке через стенд `make install` (один раз, с A),
-  `make flash`, `make info`, `make log`, `make log-follow`, `make fault`, `make dump`, `make stock` (`BENCH_HOST`,
-  по умолчанию root@10.31.41.232 — ВМ 302 на acetone.lc, плитка на порту 3-3, `usb4`)
+  `make flash`, `make info`, `make log`, `make log-follow`, `make fault`, `make dump`, `make stock`
+- `local.mk` — настройки этой копии, в git не входит: `BENCH_HOST = root@10.31.41.232` (ВМ 302 на acetone.lc,
+  плитка на порту 3-3, `usb4`) и `CROSS = /opt/homebrew/bin/arm-none-eabi-`; без него цели запускают инструменты на
+  этом компьютере. В новом рабочем дереве скопировать `local.mk` из основного
 
 ## Соглашения
 

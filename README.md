@@ -1,6 +1,6 @@
-# mhp50_fw
+# openware-mhp50
 
-Own firmware for the Miniware MHP50 mini hot plate (CH32F208WBU6). The stock firmware is taken apart in
+Open firmware for the Miniware MHP50 mini hot plate (CH32F208WBU6). The stock firmware is taken apart in
 `docs/mhp50.md`; the goal and the owner's decisions are in `docs/SPEC.md`.
 
 Right now the repository holds the skeleton of the firmware: a permanent USB loader and an application with a log and
@@ -10,17 +10,23 @@ the application (0x08012000) is flashed over USB with `make flash`, without any 
 
 ## Build
 
-Needs `arm-none-eabi-gcc` (`/opt/homebrew/bin`) and Python 3.
+Needs `arm-none-eabi-gcc`, Python 3 and `curl`. The first build downloads three CH32F20x headers of the
+WCH EVT into `vendor/wch/` (see License).
 
 ```
 make loader     # build/loader/mhp50_loader.hex, in the form of the stock Miniware hex
 make app        # build/app/mhp50_app.hex
 ```
 
+Settings of one checkout go into `local.mk`, which is not committed: `CROSS=/path/to/arm-none-eabi-` if the compiler is
+not on `PATH`, `BENCH_HOST=user@host` if the plate is plugged into another computer.
+
 ## On the plate
 
-The plate is plugged into the bench host (`BENCH_HOST`, default `root@10.31.41.232`); the targets run the tools there
-over ssh.
+The targets run the tools on this computer, which then needs Python 3 with `pyusb`, or over ssh on `BENCH_HOST` when
+it is set: `rsync` and `ssh` here, Python 3 there, and the targets put `pyusb` into a venv on that host themselves.
+`make stock` needs `unzip`. `make install` and `make stock` mount the DFU disk with `tools/dfu.sh`, which needs Linux
+and root; elsewhere copy the hex onto the `MHP50_DFU` disk by hand.
 
 ```
 make install    # once, plate plugged in with A held: copy the loader onto the MHP50_DFU disk; then replug without buttons
@@ -33,3 +39,14 @@ make stock      # plate plugged in with A held: the stock APP V3.02 and UI V2.01
 ```
 
 `make help` lists the targets.
+
+## License
+
+The code in this repository is under the MIT license, see `LICENSE`. Two things the build and the tools use are not in
+the repository and not under MIT:
+
+- `vendor/wch/`: `ch32f20x.h`, `system_ch32f20x.h` (Nanjing Qinheng Microelectronics) and `core_cm3.h` (ARM) from the
+  WCH EVT at https://github.com/openwch/ch32f20x, pinned to one commit; `make` downloads them, and they come under
+  their authors' terms.
+- `vendor/miniware/`: the stock Miniware firmware (`make miniware` downloads it from the Miniware forum) and what
+  `make dump` reads off a plate, the Miniware bootloader among it. All rights to them belong to Miniware.
