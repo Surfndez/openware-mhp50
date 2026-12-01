@@ -18,6 +18,7 @@
 #include "adc.h"
 #include "board.h"
 #include "log.h"
+#include "pd.h"
 #include "settings.h"
 
 #define PIN_OW              12              /* PB12 */
@@ -125,9 +126,15 @@ static bool ow_sense(void)
 
 /*
  * ow_reset_presence 0x08024262: 500 us low, then the chip must pull the line low within 250 us and let it go before
- * 240 us more. Interrupts stay on: one only stretches a 2 us step counted below, against a presence of 60 us or more.
- * Interrupts are off only where the length of a slot decides the bit, a few microseconds, because the USB interrupt
- * must not wait longer (usb_irq_enable in usb.h).
+ * 240 us more.
+ *
+ * Two kinds of interrupt would spoil a step. The short ones, SysTick and USB, are off where the length of a slot
+ * decides the bit, a few microseconds at a time, because the USB interrupt must not wait longer (usb_irq_enable in
+ * usb.h); elsewhere one of them only stretches a 2 us step counted below, against a presence of 60 us or more. The
+ * long one is the USB PD tick, whose service of the chip takes a millisecond and more: inside a slot it would hold
+ * the line past the 480 us a slave reads as a reset, and the name would come back with a bad CRC, which during a run
+ * is a false "The plate was changed". So each byte and each presence check holds it out (pd_hold()), 500 us at a
+ * time; the turned away tick runs in the gap right after, where the line idles high and nothing times it.
  */
 static bool ow_reset(void)
 {
@@ -137,24 +144,28 @@ static bool ow_reset(void)
     delay_us(20);
     ow_line(false);
     delay_us(500);
+    pd_hold(true);
     ow_line(true);
     delay_us(2);
     while (ow_sense() && ow_sense()) {
         delay_us(2);
         us += 2u;
         if (us > 250u) {
+            pd_hold(false);
             return false;
         }
     }
     for (us = 0; us <= 250u && !ow_sense(); us += 2u) {
         delay_us(2);
     }
+    pd_hold(false);
     return us < 240u;
 }
 
 /* 0x08029C0C: LSB first, each bit 2 us low, 48 us at its value, 10 us high; interrupts off for the 2 us low. */
 static void ow_write_byte(uint8_t v)
 {
+    pd_hold(true);
     for (unsigned i = 0; i < 8u; i++, v >>= 1) {
         __disable_irq();
         ow_line(false);
@@ -165,6 +176,7 @@ static void ow_write_byte(uint8_t v)
         ow_line(true);
         delay_us(10);
     }
+    pd_hold(false);
 }
 
 /* 0x08023DFC: LSB first, each bit 2 us low, released, sampled 3 us later, 55 us to the next; interrupts off from the
@@ -173,6 +185,7 @@ static uint8_t ow_read_byte(void)
 {
     uint8_t v = 0;
 
+    pd_hold(true);
     for (unsigned i = 0; i < 8u; i++) {
         v >>= 1;
         __disable_irq();
@@ -186,6 +199,7 @@ static uint8_t ow_read_byte(void)
         __enable_irq();
         delay_us(55);
     }
+    pd_hold(false);
     return v;
 }
 

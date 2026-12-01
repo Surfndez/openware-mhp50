@@ -19,6 +19,13 @@ void gpio_cfg(GPIO_TypeDef *port, unsigned pin, uint32_t mode)
 
 void systick_start(bool interrupt)
 {
+    /*
+     * The Miniware bootloader leaves SysTick at the lowest priority; back to the one it has from the reset, the one
+     * every other interrupt here keeps. The application's tick meters the heater's PWM bursts and counts the
+     * milliseconds everything else reads, so it must preempt the longer interrupts (fw/app/pd.c takes up to about
+     * 2.5 ms when it takes in a source's capabilities and asks for a profile).
+     */
+    NVIC_SetPriority(SysTick_IRQn, 0);
     SysTick->LOAD = SYSCLK_HZ / 1000u - 1u;
     SysTick->VAL = 0;
     SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk

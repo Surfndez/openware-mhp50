@@ -61,9 +61,10 @@ SECTIONS
     }
 }
 
-/* The SysTick and USB vectors of an image that has no handler of its own; startup.c names them, an image may define
- * them. */
+/* The SysTick, USB and TIM4 vectors of an image that has no handler of its own; startup.c names them, an image may
+ * define them. */
 PROVIDE(SysTick_Handler = Default_Handler);
 PROVIDE(USB_LP_CAN1_RX0_IRQHandler = Default_Handler);
+PROVIDE(TIM4_IRQHandler = Default_Handler);
 
 ASSERT(ADDR(.text) == FLASH_ORIGIN, "vector table must be at the start of the image")

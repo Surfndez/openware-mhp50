@@ -16,7 +16,8 @@ stock curve), the RGB LED (`M150`) and the buzzer (`K150`). The plates heat in b
 regulator, from the DC jack only (8 V or more); the iron adapters do not heat yet. The stock's protections stop the
 heating: no plate (the thermocouple open, or the heater resistance outside 2–7 Ω), the plate tilted over 30°, the
 module body above 80 °C, the input below 8 V (or a dip below 4.5 V); the stock's time limit in constant temperature is
-left out on purpose, it heats until stopped. To the computer the application is the stock USB disk `MHP50_APP` (the
+left out on purpose, it heats until stopped. The plate talks USB-PD to a charger on its USB-C and asks for the most
+powerful fixed profile up to 20 V, but it does not heat from that yet. To the computer the application is the stock USB disk `MHP50_APP` (the
 same volume in the plate's external flash), where the profiles go. It keeps a crash record and writes what the screen
 shows into a log, and the log of the last run also lands on that disk as `RUNLOG.TXT`, written as the run goes, so a
 computer plugged in afterwards sees what happened. Both show up on USB as 1209:0003; `tools/mhp50.py` talks to them
@@ -32,7 +33,7 @@ moves, a hold on the left opens and goes back, a hold on the right starts and st
 
 Home is the list: its first row is heating by hand, the rows under it are the profiles on the disk, and the last
 one is the settings - backlight, buzzer, the power limit of the DC jack, a thermocouple offset and whether the USB
-disk is there at all, plus a limit for USB-PD which does nothing until PD itself is written. They live in a flash page of their own, so they survive both a restart and a
+disk is there at all, plus a limit for USB-PD which does nothing until heating from PD is written. They live in a flash page of their own, so they survive both a restart and a
 firmware update.
 
 <img src="docs/screens/list_home.png" width="320">

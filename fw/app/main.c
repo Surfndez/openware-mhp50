@@ -1344,6 +1344,7 @@ int main(void)
     settings_load();
     tilt_init();
     pd_init();
+    pd_start();
     module_init();
     led_init();
     fan_init(ticks_ms);
@@ -1362,6 +1363,7 @@ int main(void)
         iwdg_kick();
         usb_work();
         msc_work();
+        pd_poll();
         if (events != 0) {
             handle_events(events);
         }

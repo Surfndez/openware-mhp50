@@ -21,4 +21,11 @@ void i2c_init(const struct i2c_bus *bus);
 bool i2c_write_reg(const struct i2c_bus *bus, uint8_t addr, uint8_t reg, uint8_t v);
 bool i2c_read_reg(const struct i2c_bus *bus, uint8_t addr, uint8_t reg, uint8_t *v);
 
+/* n bytes read from one register: the device decides whether its pointer moves on, so the same wire sequence brings
+ * back a block of registers (the FUSB302B's status registers) or n bytes of one (its receive FIFO). */
+bool i2c_read_reg_bytes(const struct i2c_bus *bus, uint8_t addr, uint8_t reg, uint8_t *buf, unsigned n);
+
+/* n bytes written into one register, in one transfer (the FUSB302B's transmit FIFO). */
+bool i2c_write_reg_bytes(const struct i2c_bus *bus, uint8_t addr, uint8_t reg, const uint8_t *buf, unsigned n);
+
 #endif

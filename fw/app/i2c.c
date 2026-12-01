@@ -137,7 +137,21 @@ bool i2c_write_reg(const struct i2c_bus *bus, uint8_t addr, uint8_t reg, uint8_t
     return true;
 }
 
-static bool read_bytes(const struct i2c_bus *bus, uint8_t addr, uint8_t reg, uint8_t *buf, unsigned n)
+bool i2c_write_reg_bytes(const struct i2c_bus *bus, uint8_t addr, uint8_t reg, const uint8_t *buf, unsigned n)
+{
+    if (!address(bus, addr, false) || !send(bus, reg)) {
+        return false;
+    }
+    for (unsigned i = 0; i < n; i++) {
+        if (!send(bus, buf[i])) {
+            return false;
+        }
+    }
+    stop(bus);
+    return true;
+}
+
+bool i2c_read_reg_bytes(const struct i2c_bus *bus, uint8_t addr, uint8_t reg, uint8_t *buf, unsigned n)
 {
     if (!address(bus, addr, false) || !send(bus, reg)) {
         return false;
@@ -154,5 +168,5 @@ static bool read_bytes(const struct i2c_bus *bus, uint8_t addr, uint8_t reg, uin
 
 bool i2c_read_reg(const struct i2c_bus *bus, uint8_t addr, uint8_t reg, uint8_t *v)
 {
-    return read_bytes(bus, addr, reg, v, 1u);
+    return i2c_read_reg_bytes(bus, addr, reg, v, 1u);
 }
