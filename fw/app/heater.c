@@ -178,15 +178,17 @@ uint32_t heater_power_limit_w(void)
 }
 
 /*
- * What the plate takes this second: the full power of the input across the plate, V^2 / R, times the duty of the
- * burst. 0 while no burst is on (the resistance measurement between bursts takes next to nothing) and while the
- * resistance is not known. V is at most 26 V here, so V^2 in mV^2 is 676e6 and fits.
+ * What the plate takes while a burst is on: the full power of the input across it, V^2 / R, times the duty the
+ * power limit allows. The regulator gives a burst for part of its period, so what the plate takes over a period is
+ * this times regulator_output_pct() - that is the number the screen shows (show_power() in main.c), because this
+ * one alone would read 0 for most of a second of holding a temperature. 0 while the resistance is not known.
+ * V is at most 26 V here, so V^2 in mV^2 is 676e6 and fits.
  */
 uint32_t heater_power_w(void)
 {
     uint32_t vin_mv, p_full;
 
-    if (phase != HEATER_BURST || duty_pct == 0 || resistance == 0) {
+    if (duty_pct == 0 || resistance == 0) {
         return 0;
     }
     vin_mv = heater_vin_mv();

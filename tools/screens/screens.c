@@ -373,7 +373,7 @@ static void manual_iron(void)
         .id = SCREEN_MANUAL,
         .title = "Manual heating", .title_right = "SA115", .title_color = LCD_YELLOW,
         .msg = "This tip cannot heat yet", .msg_color = LCD_WHITE,
-        .power_shown = true, .power_w = 0, .power_max_w = 0,
+        .power_shown = true, .power_w = 0, .power_max_w = 0, .power_from_usb = true,
         .set_dc = 3000,
     };
 
@@ -506,7 +506,7 @@ static void program_run(void)
         .title = "Stock reflow", .title_right = "4/5", .title_color = LCD_YELLOW,
         .msg = "Holding, 42 s", .msg_right = "4 min left", .msg_color = LCD_WHITE,
         .plate_known = true,
-        .power_shown = true, .power_w = 61, .power_max_w = 90,
+        .power_shown = true, .power_w = 61, .power_max_w = 90, .power_from_usb = true,
     };
 
     s.plate_dc = (int16_t)chart_of_program(170u);
@@ -589,7 +589,7 @@ static void manual_long(void)
         .title = "Manual heating", .title_right = "BS50_1", .title_color = LCD_YELLOW,
         .msg = "At temperature", .msg_right = "for 25 min", .msg_color = LCD_GREEN,
         .plate_known = true, .set_dc = MANUAL_RAISED * 10,
-        .power_shown = true, .power_w = 24, .power_max_w = 90,
+        .power_shown = true, .power_w = 24, .power_max_w = 90, .power_from_usb = true,
     };
 
     s.plate_dc = (int16_t)chart_of_manual_long(1500u, 1100u);

@@ -16,11 +16,11 @@ can always be put back: the Miniware updater sits in a part of the flash this fi
 
 | | Stock (APP V3.02) | This firmware |
 |---|---|---|
-| Reflow | One built-in profile with six numbers: rise, keep, weld, then cooling to 40 °C. A phase ends when the plate is above its target, and nothing times out | Any number of profiles, text files with the extension `.gcode` on the plate's own USB disk. Each is a list of steps with their own times, tolerances and settle times, and it drives the fan, the RGB LED and the buzzer along the way. A step that cannot reach its target gives up and says which one it was |
+| Reflow | One built-in profile with six numbers: rise, keep, weld, then cooling to 40 °C. A phase ends when the plate is above its target, and nothing times out | Up to sixteen profiles, text files with the extension `.gcode` on the plate's own USB disk. Each is a list of steps with their own times, tolerances and settle times, and it drives the fan, the RGB LED and the buzzer along the way. A step that cannot reach its target gives up and says which one it was |
 | Constant temperature | Three presets, and `TIME OVER` cuts the heating `HotOvrTim` minutes after the start (20 by default); pressing the buttons does not reset that count | Four presets, each editable on the plate, or a setpoint set with the buttons 5 °C at a press. No time limit: it heats until it is stopped |
 | USB-C | Takes a fixed PD profile up to 28 V; the input is chosen once, at the start, so a DC plug put in later is not noticed | Takes the most powerful fixed profile up to 20 V and heats inside the power of the contract, which a setting can cap further. Outside a run the input is chosen afresh every second, so a DC plug put in later is taken without a restart |
 | The USB disk | The computer always has the volume | The computer sees a medium only in the disk mode, entered from the settings for as long as it takes to copy a file; outside it the volume belongs to the plate, so the two never write it at once |
-| What a run leaves behind | Nothing | `RUNLOG.TXT` on that disk, written as the run goes: the plate, the setpoint, the fan and how hard it is heating, second by second |
+| What a run leaves behind | Nothing | `RUNLOG.TXT` on that disk, written as the run goes: the plate, the setpoint and how hard it is heating, second by second, with the commands of the profile where they fire |
 | Updates | Only through the Miniware DFU disk, holding a button while plugging in | A loader of its own at 0x08010000: the application is flashed over USB with no buttons at all (`tools/mhp50.py flash`). The Miniware updater stays where it is |
 | Looking inside | A Bluetooth service for the settings | A log of everything the plate did, the screen among it, read over USB (`tools/mhp50.py log`), a record of the last crash, and a debug build that broadcasts the same log over Bluetooth while the USB-C socket is busy with a charger |
 | Tilt | Always on | Can be switched off, for the times when a plate that is not level is the point |
@@ -48,7 +48,8 @@ for: it starts and stops the heating, opens the settings, opens a value for edit
 Home is the list: its first row is heating by hand, the rows under it are the profiles on the disk, and the last
 one is the settings - backlight, buzzer, the power limit of the DC jack, a thermocouple offset, a limit for
 USB-PD, where 0 means the whole power of the contract, and the tilt sensor, which can be turned off when a plate
-that is not level is the point. They live in a flash page of their own, so they survive a restart. The last row of
+that is not level is the point. They live in a flash page of their own, outside the image that is flashed, so
+they survive both a restart and a firmware update. The last row of
 the settings is not a value but the way into the disk mode.
 
 The row of heating by hand opens a list of its own: four presets, a row that sets the temperature with the buttons,
@@ -146,7 +147,8 @@ If the file comes back as `.err` instead, copy it once more and leave the `.err`
 
 Copying:
 
-- macOS: drag the file onto the disk in the Finder; `cp` in the Terminal does not work.
+- macOS: drag the file onto the disk in the Finder. On the TS1C a copy made with `cp` in the Terminal did not go
+  through; on this plate that is not tested.
 - Linux: `sudo mount -t msdos /dev/sdX /mnt && sudo cp mhp50_full.hex /mnt/ && sync && sudo umount /mnt`, with the
   disk's device for `sdX`. From a checkout, `make install` builds the same file and does this with `tools/dfu.sh`.
 - Windows: not tested.
@@ -192,7 +194,7 @@ it is set: `rsync` and `ssh` here, Python 3 there, and the targets put `pyusb` i
 and root; elsewhere copy the hex onto the `MHP50_DFU` disk by hand.
 
 ```
-make install    # once, plate plugged in with A held: copy the loader onto the MHP50_DFU disk; then replug without buttons
+make install    # once, plate plugged in with A held: copy the loader and the application in one hex onto the MHP50_DFU disk; then replug without buttons
 make flash      # build the app and flash it over USB through the loader
 make info       # loader or app, build id
 make log        # the application log kept in RAM (make log-follow keeps following it)

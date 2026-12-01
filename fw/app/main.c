@@ -1231,9 +1231,12 @@ static unsigned running_row(void)
 /* The two lines of watts beside the big temperature: what the plate takes this second and what the input allows. */
 static void show_power(struct screen *s)
 {
+    /* The watts over the regulator's period, not of the burst inside it: a burst is a fraction of a period, so the
+       power of the burst alone would read 0 for most of a second of holding a temperature. */
     s->power_shown = true;
-    s->power_w = (uint16_t)heater_power_w();
+    s->power_w = (uint16_t)(heater_power_w() * regulator_output_pct() / 100u);
     s->power_max_w = (uint16_t)heater_power_limit_w();
+    s->power_from_usb = heater_source() == SOURCE_USB;
 }
 
 /* The screen that is open now (docs/UI.md 5), filled for screen.c to paint. */

@@ -49,11 +49,17 @@
 
 /*
  * The two lines of watts beside the number, in the text font against the right edge of the field: what the plate
- * takes now in white, what the input allows under it in grey. "100W" is 4 characters; the number is centred in what
- * is left of the field to the left of them.
+ * takes now in white, what the input allows under it in grey, each behind a small picture saying which it is. "100W"
+ * is 4 characters; the column is the picture, a gap and them; the number is centred in what is left of the field to
+ * the left of the column.
  */
-#define POWER_W             (4u * TEXT_W)
+#define POWER_TEXT_W        (4u * TEXT_W)
+#define POWER_ICON_W        8u
+#define POWER_ICON_H        11u
+#define POWER_ICON_GAP      2u
+#define POWER_W             (POWER_ICON_W + POWER_ICON_GAP + POWER_TEXT_W)
 #define POWER_X             (FIELD_X + FIELD_W - POWER_W)
+#define POWER_TEXT_X        (POWER_X + POWER_ICON_W + POWER_ICON_GAP)
 #define POWER_Y             16u                             /* the line of the C of the number */
 #define POWER_GAP           2u                              /* between the two lines */
 
@@ -494,6 +500,34 @@ static void button_column(unsigned x, uint8_t tap, uint8_t hold)
     }
 }
 
+/*
+ * The pictures before the watts, 8 x 11, one byte a row and bit 0 the leftmost pixel (lcd_image()): the heat of the
+ * plate (waves over a hot surface), and where the power comes from, the USB trident of the USB-C input and the plug
+ * of the DC socket.
+ *
+ *   heat        usb         plug
+ *   #..#..#.    ...#....    ..#..#..
+ *   .#..#..#    ..###...    ..#..#..
+ *   .#..#..#    ...#..##    ########
+ *   #..#..#.    ...#..##    ########
+ *   #..#..#.    ...#.##.    ########
+ *   .#..#..#    ...###..    .######.
+ *   .#..#..#    ##.#....    ..####..
+ *   #..#..#.    ####....    ...##...
+ *   ........    ...#....    ...##...
+ *   ########    ..###...    ...##...
+ *   ########    ..###...    ...##...
+ */
+static const uint8_t power_heat_bits[POWER_ICON_H] = {
+    0x49, 0x92, 0x92, 0x49, 0x49, 0x92, 0x92, 0x49, 0x00, 0xFF, 0xFF,
+};
+static const uint8_t power_usb_bits[POWER_ICON_H] = {
+    0x08, 0x1C, 0xC8, 0xC8, 0x68, 0x38, 0x0B, 0x0F, 0x08, 0x1C, 0x1C,
+};
+static const uint8_t power_plug_bits[POWER_ICON_H] = {
+    0x24, 0x24, 0xFF, 0xFF, 0xFF, 0x7E, 0x3C, 0x18, 0x18, 0x18, 0x18,
+};
+
 /* w watts as "45W" in 4 characters, blanks in front so that the W stands at the right edge; "999W" at most. */
 static void put_watts(char out[6], unsigned w)
 {
@@ -548,9 +582,18 @@ static void field_big(const struct screen *s, unsigned h)
         put_watts(now, s->power_w);
         put_watts(max, s->power_max_w);
         lcd_fill(POWER_X, BIG_Y, POWER_W, POWER_Y - BIG_Y, LCD_BLACK);
-        lcd_text_at(POWER_X, POWER_Y, POWER_W, TEXT_H + POWER_GAP, &font_ter12b, now, LCD_WHITE, LCD_BLACK);
-        lcd_text_at(POWER_X, POWER_Y + TEXT_H + POWER_GAP, POWER_W, BIG_Y + h - (POWER_Y + TEXT_H + POWER_GAP),
-                    &font_ter12b, max, LCD_GREY, LCD_BLACK);
+        lcd_image(POWER_X, POWER_Y, POWER_ICON_W, POWER_ICON_H, power_heat_bits, LCD_WHITE, LCD_BLACK);
+        lcd_fill(POWER_X, POWER_Y + POWER_ICON_H, POWER_ICON_W, TEXT_H + POWER_GAP - POWER_ICON_H, LCD_BLACK);
+        lcd_fill(POWER_X + POWER_ICON_W, POWER_Y, POWER_ICON_GAP, TEXT_H + POWER_GAP, LCD_BLACK);
+        lcd_text_at(POWER_TEXT_X, POWER_Y, POWER_TEXT_W, TEXT_H + POWER_GAP, &font_ter12b, now, LCD_WHITE, LCD_BLACK);
+        lcd_image(POWER_X, POWER_Y + TEXT_H + POWER_GAP, POWER_ICON_W, POWER_ICON_H,
+                  s->power_from_usb ? power_usb_bits : power_plug_bits, LCD_GREY, LCD_BLACK);
+        lcd_fill(POWER_X, POWER_Y + TEXT_H + POWER_GAP + POWER_ICON_H, POWER_ICON_W,
+                 BIG_Y + h - (POWER_Y + TEXT_H + POWER_GAP + POWER_ICON_H), LCD_BLACK);
+        lcd_fill(POWER_X + POWER_ICON_W, POWER_Y + TEXT_H + POWER_GAP, POWER_ICON_GAP,
+                 BIG_Y + h - (POWER_Y + TEXT_H + POWER_GAP), LCD_BLACK);
+        lcd_text_at(POWER_TEXT_X, POWER_Y + TEXT_H + POWER_GAP, POWER_TEXT_W,
+                    BIG_Y + h - (POWER_Y + TEXT_H + POWER_GAP), &font_ter12b, max, LCD_GREY, LCD_BLACK);
     }
 }
 

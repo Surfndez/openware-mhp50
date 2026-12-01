@@ -401,12 +401,10 @@ uint8_t heater_duty_pct(void)
     return 0;
 }
 
-/* The watts the model is putting into the plate: the heating of the model runs at regulator_output_pct(). */
+/* The watts of a burst of the model: full power while it heats, as the model knows no duty limit. */
 uint32_t heater_power_w(void)
 {
-    uint32_t full = VIN_MV * VIN_MV / (10000u * heater_resistance());
-
-    return full * regulator_output_pct() / 100u;
+    return VIN_MV * VIN_MV / (10000u * heater_resistance());
 }
 
 uint32_t heater_power_limit_w(void)

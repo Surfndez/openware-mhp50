@@ -96,6 +96,7 @@ struct screen {
     /* The watts beside it (SCREEN_MANUAL, SCREEN_RUN): what the plate takes now and what the input allows. */
     bool power_shown;           /* the two lines are drawn and the number stands in the rest of the field */
     uint16_t power_w;           /* the plate takes now, W; "45W" */
+    bool power_from_usb;        /* the input is USB-C (the trident before the second line), else the DC socket (the plug) */
     uint16_t power_max_w;       /* the input allows, W, 0 on USB-C without a contract; "90W" */
 
     /* Under it: the chart when there is one, else the setpoint line of manual heating, "set to 100C". */
