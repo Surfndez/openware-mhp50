@@ -47,7 +47,17 @@
 
 #define TOGGLE_MS           10u
 
-#define VIN_SCALE           0x80E80u        /* mV = code * 0x80E80 >> 16, that is 3300 / 4096 * 10 */
+/*
+ * mV = code * scale >> 16, and the DC jack has a zero of its own on top of that. The stock takes 3300 / 4096 * 10
+ * for both inputs (0x80E80, 8.057 mV a code), but on the DC jack that reads 26.29 V where a lab supply gives
+ * 23.99 V - 10 % high; the power of a plate goes as the square of the voltage, so a plate set to 90 W took 72 W of
+ * it. Two points measured against an OWON SPM3103 on the owner's bench plate - 23.990 V at code 3279.5 and
+ * 12.000 V at code 1636 - give 7.2954 mV a code and 65 mV at zero, and both points come back inside a millivolt.
+ * The USB-C input has a divider of its own and no measurement yet, so it keeps the stock number.
+ */
+#define VIN_SCALE_DC        0x74BA0u        /* 7.2954 mV a code */
+#define VIN_ZERO_DC_MV      65u
+#define VIN_SCALE_USB       0x80E80u
 #define VIN_SAMPLES         5u
 #define VIN_SAMPLE_MS       100u            /* a sample comes more than this long after the previous one */
 
@@ -149,7 +159,8 @@ unsigned heater_source(void)
 
 uint32_t heater_vin_mv(void)
 {
-    return (uint32_t)adc_read(source == SOURCE_DC ? ADC_CH_PC3 : ADC_CH_PA2) * VIN_SCALE >> 16;
+    return source == SOURCE_DC ? ((uint32_t)adc_read(ADC_CH_PC3) * VIN_SCALE_DC >> 16) + VIN_ZERO_DC_MV
+                               : (uint32_t)adc_read(ADC_CH_PA2) * VIN_SCALE_USB >> 16;
 }
 
 /*
@@ -197,13 +208,15 @@ uint32_t heater_power_w(void)
 }
 
 /*
- * heater_calc_duty_limit for a plate, with the input at vref_mv:
- *   I_lim = P_lim * 100000 / Vref                  0.01 A
- *   I1 = I_lim * 1.0418 + 13.4                     plate_current_from_power, truncated
- *   duty = I1 * 100 / (Vref * 10 / R)              percent, at most 96
- * and 20 % while no resistance is known. 1.0418 and 13.4 are the stock's floats; the integer form gives the same I1
- * for every I_lim up to 7310, that is for any Vref from 1232 mV on. A division by zero gives 0, as UDIV does in the
- * stock.
+ * The duty that keeps the plate inside the power limit, with the input at vref_mv:
+ *   P_full = Vref^2 / R                            the plate at full duty
+ *   duty = P_lim * 100 / P_full                    percent, at most 96
+ * and 20 % while no resistance is known.
+ *
+ * The stock computes this through a current instead, and with a margin: I1 = I_lim * 1.0418 + 13.4 (0.01 A), which
+ * is about 4 % plus a constant above the current the limit allows - a plate set to 90 W takes some 95 W of it at
+ * 26 V. The screen now says what goes into the plate, so the number beside it has to be the truth: the duty comes
+ * straight from the watts, and a plate set to 90 W takes 90 W. A division by zero gives 0.
  */
 static void set_duty_limit(uint32_t vref_mv)
 {
@@ -213,11 +226,10 @@ static void set_duty_limit(uint32_t vref_mv)
     if (p_lim == 0) {
         pct = 0;                            /* the formula below floors at 13 %, and 0 W must mean off */
     } else if (resistance != 0) {
-        uint32_t i_lim = (vref_mv != 0 ? p_lim * 100000u / vref_mv : 0u) & 0xFFFFu;
-        uint32_t i1 = (uint16_t)((i_lim * 10418u + 134000u) / 10000u);
-        uint32_t i_full = vref_mv * 10u / resistance & 0xFFFFu;
+        uint32_t v = vref_mv / 100u;        /* 0.1 V: v^2 is Vref^2 / 10000, against R in 0.01 ohm */
+        uint32_t p_full = v * v / resistance;
 
-        pct = (uint16_t)(i_full != 0 ? i1 * 100u / i_full : 0u);
+        pct = p_full != 0 ? p_lim * 100u / p_full : 0u;
     }
     if (pct > DUTY_MAX_PCT) {
         pct = DUTY_MAX_PCT;
