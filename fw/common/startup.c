@@ -19,6 +19,8 @@ void __attribute__((noreturn)) reset_main(void);
 void SysTick_Handler(void);                 /* image.ld: the default handler unless the image defines its own */
 void USB_LP_CAN1_RX0_IRQHandler(void);      /* the same */
 void TIM4_IRQHandler(void);                 /* the same; the application's USB PD tick (fw/app/pd.c) */
+void BB_IRQHandler(void);                   /* the same; the radio of a BTLOG=1 build (fw/app/ble_log.c) */
+void LLE_IRQHandler(void);                  /* the same */
 
 /* The loader has no handler, so a stray exception ends in the watchdog; the application's fault.c replaces this. */
 void __attribute__((weak)) Default_Handler(void)
@@ -40,7 +42,10 @@ const uintptr_t vectors[VECTOR_COUNT] = {
     [16 + USB_LP_CAN1_RX0_IRQn] = (uintptr_t)USB_LP_CAN1_RX0_IRQHandler,
     [16 + USB_LP_CAN1_RX0_IRQn + 1 ... 16 + TIM4_IRQn - 1] = (uintptr_t)Default_Handler,
     [16 + TIM4_IRQn] = (uintptr_t)TIM4_IRQHandler,
-    [16 + TIM4_IRQn + 1 ... VECTOR_COUNT - 1] = (uintptr_t)Default_Handler,
+    [16 + TIM4_IRQn + 1 ... 16 + BB_IRQn - 1] = (uintptr_t)Default_Handler,
+    [16 + BB_IRQn] = (uintptr_t)BB_IRQHandler,
+    [16 + LLE_IRQn] = (uintptr_t)LLE_IRQHandler,
+    [16 + LLE_IRQn + 1 ... VECTOR_COUNT - 1] = (uintptr_t)Default_Handler,
 };
 
 void __attribute__((used)) reset_main(void)

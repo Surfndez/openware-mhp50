@@ -27,11 +27,30 @@ WCH_FILES := vendor/wch/ch32f20x.h vendor/wch/core_cm3.h vendor/wch/system_ch32f
 vendor/wch/ch32f20x.h:        URL := $(WCH_URL)/SRC/StdPeriphDriver/inc/ch32f20x.h
 vendor/wch/core_cm3.h:        URL := $(WCH_URL)/SRC/CMSIS/core_cm3.h
 vendor/wch/system_ch32f20x.h: URL := $(WCH_URL)/ADC/ADC_DMA/system_ch32f20x.h
+# The WCH Bluetooth library of the same commit, which only a BTLOG=1 build links (fw/app/ble_log.c).
+WCH_BLE_FILES := vendor/wch/ble/wchble.h vendor/wch/ble/wchble.lib
+vendor/wch/ble/wchble.h:      URL := $(WCH_URL)/BLE/LIB/wchble.h
+vendor/wch/ble/wchble.lib:    URL := $(WCH_URL)/BLE/LIB/wchble.lib
 # The stock firmware as Miniware publishes it on its forum (docs/SPEC.md 2).
 MINIWARE_ZIPS := $(addprefix vendor/miniware/,MHP50APPV101.zip MHP50APPV201.zip MHP50APPV302.zip)
 $(MINIWARE_ZIPS): URL = https://forum.minidso.com/forumdownload/$(notdir $@)
 
 BUILD := build
+
+# BTLOG=1: the debug build whose Bluetooth broadcasts the log in advertising (fw/app/ble_log.c, tools/btlog.py),
+# the only way to read the log while a USB-PD charger holds the plate's one USB-C socket. It has its own output
+# directory, so that a relink in the same one is never skipped (make compares whole seconds) and the plain
+# application keeps neither the radio nor the vendor binary.
+BTLOG      ?=
+BTLOG_DEF  := $(if $(filter 1,$(BTLOG)),-DBTLOG -Ivendor/wch/ble)
+LOADER_DIR := $(BUILD)/loader
+APP_DIR    := $(BUILD)/app$(if $(filter 1,$(BTLOG)),-btlog)
+APP_LIBS   := $(if $(filter 1,$(BTLOG)),vendor/wch/ble/wchble.lib)
+# The library was built by Keil, whose objects say wchar_t is two bytes, and the radio code it brings runs from
+# RAM, so the image has a segment that is writable and executable at once: both are meant, not worth a warning.
+BTLOG_LDFLAGS := -Wl,--no-wchar-size-warning -Wl,--no-warn-rwx-segments
+APP_LDFLAGS   := $(if $(filter 1,$(BTLOG)),$(BTLOG_LDFLAGS))
+WCH_DEPS   := $(WCH_FILES) $(if $(filter 1,$(BTLOG)),$(WCH_BLE_FILES))
 
 # Identifies one build of an image: REQ_INFO reports it back, the vector table carries it.
 IMAGE_ID := $(shell date +%s)
@@ -42,13 +61,14 @@ CFLAGS := -mcpu=cortex-m3 -mthumb -Os -Wall -Wextra -ffreestanding -MMD -MP \
           -ffunction-sections -fdata-sections \
           -Ifw/common -Ivendor/wch -DCH32F20x_D8W
 
-LOADER_OBJ := $(addprefix $(BUILD)/loader/,startup.o system.o board.o usb.o flash.o main.o)
-APP_OBJ    := $(addprefix $(BUILD)/app/,startup.o system.o board.o usb.o log.o spi.o lcd.o fonts.o adc.o module.o \
+LOADER_OBJ := $(addprefix $(LOADER_DIR)/,startup.o system.o board.o usb.o flash.o main.o)
+APP_OBJ    := $(addprefix $(APP_DIR)/,startup.o system.o board.o usb.o log.o spi.o lcd.o fonts.o adc.o module.o \
                 fault.o profile.o msc.o disk.o runlog.o string.o ff.o ffunicode.o fan.o led.o buttons.o heater.o \
-                regulator.o i2c.o tilt.o pd.o pd_msg.o screen.o chart.o flash.o settings.o main.o)
+                regulator.o i2c.o tilt.o pd.o pd_msg.o screen.o chart.o flash.o settings.o main.o \
+                $(if $(filter 1,$(BTLOG)),ble_log.o))
 
-LOADER_HEX := $(BUILD)/loader/mhp50_loader.hex
-APP_HEX    := $(BUILD)/app/mhp50_app.hex
+LOADER_HEX := $(LOADER_DIR)/mhp50_loader.hex
+APP_HEX    := $(APP_DIR)/mhp50_app.hex
 
 FORCE:
 
@@ -56,11 +76,12 @@ FORCE:
 
 .DEFAULT_GOAL := help
 
-.PHONY: help loader app fonts screens pdtest miniware install stock bench-env flash info log log-follow fault press dump clean FORCE
+.PHONY: help loader app fonts screens pdtest miniware install stock bench-env flash info log log-follow btlog fault press dump clean FORCE
 
 help:
 	@echo "make loader     build $(LOADER_HEX): the loader (flash 0x08010000-0x08011FFF), in the form of the stock Miniware hex"
 	@echo "make app        build $(APP_HEX): the application (flash 0x08012000-0x08052FFF)"
+	@echo "BTLOG=1 with make app or make flash builds the application into $(BUILD)/app-btlog/ with the WCH Bluetooth library: it broadcasts the log in advertising, nothing else (make btlog)"
 	@echo "make fonts      regenerate fw/app/fonts.c and fonts.h from vendor/fonts/"
 	@echo "make screens    draw the screens with the firmware's own drawing code into $(BUILD)/screens/*.png"
 	@echo "make pdtest     build and run the host test of the USB PD message layer (fw/app/pd_msg.c)"
@@ -73,15 +94,16 @@ help:
 	@echo "make info       print what the plate reports over USB (loader or app, build id)"
 	@echo "make log        print the application log kept in the plate RAM"
 	@echo "make log-follow follow the application log over USB (Ctrl-C to stop)"
+	@echo "make btlog      follow the log a BTLOG=1 build broadcasts, with the Bluetooth adapter where the plate is (Ctrl-C to stop)"
 	@echo "make fault      print the recorded fault of the application, if any"
 	@echo "make dump       read the bootloader, the option bytes, the UID and the W25Q64 into vendor/miniware/dump/ (the app must run)"
 	@echo "make press BUTTON=a|b [LONG=1]  press a button of the plate over USB (the app must run)"
 
 loader: $(LOADER_HEX)
-	@$(SIZE) $(BUILD)/loader/mhp50_loader.elf
+	@$(SIZE) $(LOADER_DIR)/mhp50_loader.elf
 
 app: $(APP_HEX)
-	@$(SIZE) $(BUILD)/app/mhp50_app.elf
+	@$(SIZE) $(APP_DIR)/mhp50_app.elf
 
 # The screen fonts: generated C, committed, so the build needs no font tools.
 fonts:
@@ -112,45 +134,47 @@ pdtest: tools/pdtest/pd_msg_test.c fw/app/pd_msg.c fw/app/pd_msg.h
 	$(HOSTCC) -std=c11 -O1 -Wall -Wextra -Ifw/app tools/pdtest/pd_msg_test.c fw/app/pd_msg.c -o $(PDTEST_DIR)/pd_msg_test
 	$(PDTEST_DIR)/pd_msg_test
 
-# Every image builds its own object files from its own directory and fw/common.
+# Every image builds its own object files, from its own directory and fw/common, into its own output directory
+# ($(3)); $(4) are the files of others it needs, and $$($(2)_LIBS) the libraries it links last.
 define image_rules
-$(BUILD)/$(1)/mhp50_$(1).elf: $$($(2)_OBJ) fw/$(1)/link.ld fw/common/image.ld
+$(3)/mhp50_$(1).elf: $$($(2)_OBJ) $$($(2)_LIBS) fw/$(1)/link.ld fw/common/image.ld
 	$$(CC) -mcpu=cortex-m3 -mthumb -nostdlib -Wl,-L,fw/common -T fw/$(1)/link.ld \
-	    -Wl,--gc-sections -Wl,-Map=$(BUILD)/$(1)/mhp50_$(1).map $$($(2)_OBJ) -lgcc -o $$@
+	    -Wl,--gc-sections -Wl,-Map=$(3)/mhp50_$(1).map $$($(2)_LDFLAGS) \
+	    $$($(2)_OBJ) $$($(2)_LIBS) -lgcc -o $$@
 
-$(BUILD)/$(1)/objcopy.hex: $(BUILD)/$(1)/mhp50_$(1).elf
+$(3)/objcopy.hex: $(3)/mhp50_$(1).elf
 	$$(OBJCOPY) -O ihex $$< $$@
 
 # tools/mkhex.py re-cuts the objcopy records into 16-byte-aligned rows of 16 bytes, like the stock hex.
-$(BUILD)/$(1)/mhp50_$(1).hex: $(BUILD)/$(1)/objcopy.hex tools/mkhex.py
+$(3)/mhp50_$(1).hex: $(3)/objcopy.hex tools/mkhex.py
 	python3 tools/mkhex.py $$@ $$<
 
-$(BUILD)/$(1)/%.o: fw/$(1)/%.c | $(BUILD)/$(1) $(WCH_FILES)
+$(3)/%.o: fw/$(1)/%.c | $(3) $(4)
 	$$(CC) $$(CFLAGS) -c $$< -o $$@
 
-$(BUILD)/$(1)/%.o: fw/common/%.c | $(BUILD)/$(1) $(WCH_FILES)
+$(3)/%.o: fw/common/%.c | $(3) $(4)
 	$$(CC) $$(CFLAGS) -c $$< -o $$@
 
-$(BUILD)/$(1):
+$(3):
 	mkdir -p $$@
 
 # The build id is in the vector table: rebuild it on every make.
-$(BUILD)/$(1)/startup.o: CFLAGS += -DIMAGE_ID=$(IMAGE_ID)
-$(BUILD)/$(1)/startup.o: FORCE
+$(3)/startup.o: CFLAGS += -DIMAGE_ID=$(IMAGE_ID)
+$(3)/startup.o: FORCE
 endef
-$(eval $(call image_rules,loader,LOADER))
-$(eval $(call image_rules,app,APP))
+$(eval $(call image_rules,loader,LOADER,$(LOADER_DIR),$(WCH_FILES)))
+$(eval $(call image_rules,app,APP,$(APP_DIR),$(WCH_DEPS)))
 
 # FatFs as published (vendor/fatfs/), for the application's read-only view of the USB disk. Its configuration is
-# fw/app/ffconf.h, and fw/app/string.h stands in for the C library's.
-$(BUILD)/app/%.o: CFLAGS += -Ifw/app -Ivendor/fatfs
+# fw/app/ffconf.h, and fw/app/string.h stands in for the C library's. BTLOG_DEF is empty unless BTLOG=1.
+$(APP_DIR)/%.o: CFLAGS += -Ifw/app -Ivendor/fatfs $(BTLOG_DEF)
 
-$(BUILD)/app/%.o: vendor/fatfs/%.c | $(BUILD)/app $(WCH_FILES)
+$(APP_DIR)/%.o: vendor/fatfs/%.c | $(APP_DIR) $(WCH_DEPS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # ---- Downloads -------------------------------------------------------------------
 
-$(WCH_FILES) $(MINIWARE_ZIPS):
+$(WCH_FILES) $(WCH_BLE_FILES) $(MINIWARE_ZIPS):
 	curl -fsSL --create-dirs -o $@.part $(URL) && mv $@.part $@
 
 miniware: $(MINIWARE_ZIPS)
@@ -188,6 +212,10 @@ log: bench-env
 # mhp50.py there instead of leaving it polling the plate.
 log-follow: bench-env
 	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py log -f,-tt)
+
+# The host's python3: tools/btlog.py needs no packages, only root for the raw HCI socket of the LE dongle.
+btlog:
+	$(call on_bench,tools/btlog.py,python3 tools/btlog.py,-tt)
 
 fault: bench-env
 	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py fault)

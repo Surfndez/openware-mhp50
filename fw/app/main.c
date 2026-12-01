@@ -46,6 +46,7 @@
  */
 
 #include "adc.h"
+#include "ble_log.h"
 #include "board.h"
 #include "buttons.h"
 #include "chart.h"
@@ -1422,6 +1423,7 @@ int main(void)
     iwdg_kick();
     usb_init(&usb_config);
     usb_irq_enable();
+    ble_log_init();                                 /* make BTLOG=1 only: the log goes out over Bluetooth too */
     for (;;) {
         uint8_t event = buttons_take();
         enum ui_state state_before = state;
@@ -1432,6 +1434,7 @@ int main(void)
         usb_work();
         msc_work();
         pd_poll();
+        ble_log_poll();
         /*
          * A charger that renegotiates gives the plate another voltage and another power: the peak VIN the duty
          * limit rests on belongs to the contract that is gone, so it is dropped and sampled again, and the limit
