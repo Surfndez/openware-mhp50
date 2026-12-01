@@ -402,15 +402,31 @@ static void labels(const struct screen *s, uint8_t out[4])
                                                                as the right hold of a settings row opens its value */
             out[2] = ICON_GEAR;
         } else {
-            if (s->sel == 0) {                              /* row 0 is manual heating: the left hold opens its setpoint */
-                out[1] = ICON_SET;
-            } else if (!s->rows[s->sel].bad) {
-                out[1] = ICON_STEPS;
+            if (s->sel == 0) {                              /* row 0 is manual heating: the right hold opens the choice
+                                                               of how much, nothing starts from here */
+                out[2] = ICON_SET;
+            } else {
+                if (!s->rows[s->sel].bad) {
+                    out[1] = ICON_STEPS;
+                }
+                out[2] = start;
             }
-            out[2] = start;
+        }
+        break;
+    case SCREEN_PICK:
+        out[0] = ICON_UP;
+        out[1] = ICON_BACK;
+        out[3] = ICON_DOWN;
+        if (s->sel == (int)s->n_rows - 1) {                 /* the last row opens the presets for editing */
+            out[2] = ICON_EDIT;
+        } else if (s->sel == (int)s->n_rows - 2) {          /* the one before it opens the setpoint of manual heating */
+            out[2] = ICON_SET;
+        } else {
+            out[2] = start;                                 /* a preset: the right hold heats to it */
         }
         break;
     case SCREEN_SETTINGS:
+    case SCREEN_PRESETS:
         if (s->editing) {                                   /* the taps change it, the right hold keeps it and the
                                                                left hold puts back what the row held */
             out[0] = ICON_COLDER;
@@ -622,7 +638,8 @@ void screen_draw(const struct screen *s)
     button_column(COL_R, label[3], label[2]);
     lcd_fill(SEP_L, ZONE_Y, SEP_W, ZONE_H, LCD_GREY);
     lcd_fill(SEP_R, ZONE_Y, SEP_W, ZONE_H, LCD_GREY);
-    if (s->id == SCREEN_LIST || s->id == SCREEN_STEPS || s->id == SCREEN_SETTINGS) {
+    if (s->id == SCREEN_LIST || s->id == SCREEN_STEPS || s->id == SCREEN_SETTINGS ||
+        s->id == SCREEN_PICK || s->id == SCREEN_PRESETS) {
         field_rows(s);
     } else if (s->id == SCREEN_DISK) {
         field_usb();

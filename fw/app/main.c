@@ -5,8 +5,9 @@
  * of screen.h and hands it to screen.c, which paints it.
  *
  * The list is home (docs/UI.md 6): its first row is manual heating, the .gcode files of the disk follow. A tap moves
- * the selection, a hold of the left button opens the selected row -- the setpoint of manual heating, or the steps of a
- * program -- and a hold of the right button starts it. Manual heating takes its setpoint from the two taps, 5 C each;
+ * the selection, a hold of the left button opens the steps of a program and a hold of the right button starts it; on
+ * the manual heating row the right hold opens the choice of a preset, "Set by hand" or the editing of the presets.
+ * Manual heating takes its setpoint from a preset, or from the two taps, 5 C each;
  * a program runs from the chart screen, whose left tap shows its steps and whose left hold comes back. A hold of the
  * right button stops a run, and the end of one, by hand, by a protection or because a step was too slow, leaves the
  * screen of docs/UI.md 5 that says so until a tap takes it away. The chart of both kinds of run lives in chart.c.
@@ -282,8 +283,12 @@ static uint8_t list_view;                   /* the first row of the list's page 
 static uint8_t steps_view;                  /* the first row of the steps page */
 static uint8_t settings_sel;                /* the setting the settings screen has selected */
 static uint8_t settings_view;               /* the first row of the settings page */
-static bool settings_editing;               /* its value is open: the taps change it */
+static bool settings_editing;               /* its value is open: the taps change it; the presets screen uses it too */
 static int16_t settings_was;                /* what it held when it was opened: the left hold puts it back */
+static uint8_t pick_sel;                    /* the row of the choice before manual heating that is selected */
+static uint8_t pick_view;                   /* the first row of its page */
+static uint8_t presets_sel;                 /* the preset the presets screen has selected */
+static uint8_t presets_view;                /* the first row of its page */
 static uint8_t followed_row = 0xFFu;        /* the row the steps page last moved to show: a tap may scroll away */
 
 static struct profile prof;                 /* the profile of the selected row, or of the run going */
@@ -310,10 +315,18 @@ static uint16_t end_color = LCD_RED;
 static struct screen_row list_rows[LIST_ROWS];
 static struct screen_row step_rows[PROFILE_MAX_STEPS];
 /* The settings screen: a row for each setting, and after them the entry of the disk mode, which has no value. */
-#define SETTINGS_ROWS       (SETTING_COUNT + 1u)
-#define DISK_ROW            SETTING_COUNT
+#define SETTINGS_ROWS       (SETTING_SHOWN + 1u)
+#define DISK_ROW            SETTING_SHOWN
 static struct screen_row settings_rows[SETTINGS_ROWS];
 static char settings_text[SETTINGS_ROWS][SCREEN_ROW_CHARS + 1u];
+/* The choice before manual heating: the presets, then "Set by hand" and "Edit presets"; the presets screen holds
+ * the presets alone. A preset row reads "215C", as the manual screen writes its setpoint. */
+#define PRESETS             (SETTING_COUNT - SETTING_PRESET_1)
+#define PICK_ROWS           (PRESETS + 2u)
+#define PICK_HAND_ROW       PRESETS
+#define PICK_EDIT_ROW       (PRESETS + 1u)
+static struct screen_row pick_rows[PICK_ROWS];
+static char preset_text[PRESETS][8];
 static char step_text[PROFILE_MAX_STEPS][ROW_LEN];
 static uint8_t row_of_step[PROFILE_MAX_STEPS];
 static uint8_t n_step_rows;
@@ -535,8 +548,11 @@ static bool can_start(bool prof_ok)
     if (start_block() != 0) {
         return false;
     }
-    if (screen_now == SCREEN_MANUAL || (screen_now == SCREEN_LIST && sel_row == 0)) {
+    if (screen_now == SCREEN_MANUAL) {
         return true;
+    }
+    if (screen_now == SCREEN_PICK) {            /* "Set by hand" and "Edit presets" open a screen, they do not heat */
+        return pick_sel < PRESETS;
     }
     return prof_ok && program_block() == 0;
 }
@@ -605,9 +621,7 @@ static void start_run(void)
     uint32_t log_from = noinit.log.head;    /* the run's file holds the log from here on, the start itself included */
     enum regulator_fault refusal;
     const char *block = start_block();
-    enum ui_mode want = screen_now == SCREEN_MANUAL ? UI_HOLD
-                      : screen_now == SCREEN_STEPS ? UI_PROFILE
-                      : sel_row == 0 ? UI_HOLD : UI_PROFILE;
+    enum ui_mode want = screen_now == SCREEN_MANUAL || screen_now == SCREEN_PICK ? UI_HOLD : UI_PROFILE;
 
     notice[0] = '\0';                       /* the red line of docs/UI.md 5 stands until this, the next attempt */
     last_fault[0] = '\0';
@@ -742,6 +756,18 @@ static void settings_disk_row(void)
     settings_rows[DISK_ROW].bad = false;
 }
 
+/* The rows of the two preset screens: each preset as "215C". */
+static void preset_rows(void)
+{
+    for (uint8_t i = 0; i < PRESETS; i++) {
+        put_whole_c(preset_text[i], settings_get((uint8_t)(SETTING_PRESET_1 + i)));
+        pick_rows[i].text = preset_text[i];
+        pick_rows[i].bad = false;
+    }
+    pick_rows[PICK_HAND_ROW].text = "Set by hand";
+    pick_rows[PICK_EDIT_ROW].text = "Edit presets";
+}
+
 /* A tap of the editing: the value a step down or up, applied at once by settings_set(). */
 static void settings_change(int dir)
 {
@@ -749,14 +775,22 @@ static void settings_change(int dir)
     settings_row(settings_sel);
 }
 
-/* Opening the selected row of the list: the setpoint of manual heating, the steps of a program (both the left
- * hold) or the settings (the right hold, which is what the settings row is for). */
+/* A tap of the editing of a preset: a step down or up, applied at once like a setting. */
+static void preset_change(int dir)
+{
+    uint8_t s = (uint8_t)(SETTING_PRESET_1 + presets_sel);
+
+    settings_set(s, (int16_t)(settings_get(s) + dir * HOLD_STEP_DC));
+}
+
+/* Opening the selected row of the list: the steps of a program (the left hold), or what the two other rows are for
+ * (the right hold): the choice before manual heating, and the settings. */
 static void open_row(void)
 {
     if (sel_row == 0) {
-        go(SCREEN_MANUAL);
+        go(SCREEN_PICK);
     } else if (sel_settings()) {
-        for (uint8_t i = 0; i < SETTING_COUNT; i++) {
+        for (uint8_t i = 0; i < SETTING_SHOWN; i++) {
             settings_row(i);
         }
         settings_disk_row();
@@ -777,17 +811,17 @@ static void press(uint8_t event)
         case BUTTON_A_SHORT: move_sel(&sel_row, &list_view, list_count(), -1); break;
         case BUTTON_B_SHORT: move_sel(&sel_row, &list_view, list_count(), 1); break;
         case BUTTON_A_LONG:
-            if (!sel_settings()) {                      /* the settings are opened by the right hold instead */
+            if (sel_row != 0 && !sel_settings()) {      /* manual heating and the settings are opened by the right hold */
                 open_row();
             }
             break;
         case BUTTON_B_LONG:
             /*
-             * The right hold is what does the thing the selected row is for: it starts manual heating and a program,
-             * and it opens the settings, the way it opens the value of a settings row. Nothing starts from the
-             * settings row.
+             * The right hold is what does the thing the selected row is for: it starts a program, it opens the choice
+             * of how much manual heating heats to, and it opens the settings, the way it opens the value of a
+             * settings row. Nothing starts from those two rows.
              */
-            if (sel_settings()) {
+            if (sel_row == 0 || sel_settings()) {
                 open_row();
             } else {
                 start_run();
@@ -847,6 +881,64 @@ static void press(uint8_t event)
             break;
         }
         break;
+    case SCREEN_PICK:
+        switch (event) {
+        case BUTTON_A_SHORT: move_sel(&pick_sel, &pick_view, PICK_ROWS, -1); break;
+        case BUTTON_B_SHORT: move_sel(&pick_sel, &pick_view, PICK_ROWS, 1); break;
+        case BUTTON_A_LONG:  go(SCREEN_LIST); break;
+        case BUTTON_B_LONG:
+            if (pick_sel == PICK_HAND_ROW) {
+                go(SCREEN_MANUAL);
+            } else if (pick_sel == PICK_EDIT_ROW) {
+                go(SCREEN_PRESETS);
+            } else {
+                hold_dc = settings_get((uint8_t)(SETTING_PRESET_1 + pick_sel));
+                clamp_hold();                           /* the preset may be more than the module takes */
+                start_run();
+            }
+            break;
+        default:
+            break;
+        }
+        break;
+    case SCREEN_PRESETS:
+        /* The order of the settings screen: the left hold undoes and goes back one level, the right hold keeps. */
+        switch (event) {
+        case BUTTON_A_SHORT:
+            if (settings_editing) {
+                preset_change(-1);
+            } else {
+                move_sel(&presets_sel, &presets_view, PRESETS, -1);
+            }
+            break;
+        case BUTTON_B_SHORT:
+            if (settings_editing) {
+                preset_change(1);
+            } else {
+                move_sel(&presets_sel, &presets_view, PRESETS, 1);
+            }
+            break;
+        case BUTTON_A_LONG:
+            if (settings_editing) {
+                settings_set((uint8_t)(SETTING_PRESET_1 + presets_sel), settings_was);
+                settings_editing = false;
+            } else {
+                go(SCREEN_PICK);
+            }
+            break;
+        case BUTTON_B_LONG:
+            if (settings_editing) {
+                settings_editing = false;
+                settings_save();
+            } else {
+                settings_was = settings_get((uint8_t)(SETTING_PRESET_1 + presets_sel));
+                settings_editing = true;
+            }
+            break;
+        default:
+            break;
+        }
+        break;
     case SCREEN_DISK:
         /* the volume goes back to the plate; the host may have changed it */
         if (event == BUTTON_A_LONG) {
@@ -860,8 +952,8 @@ static void press(uint8_t event)
         case BUTTON_A_SHORT: set_hold(-HOLD_STEP_DC); break;
         case BUTTON_B_SHORT: set_hold(HOLD_STEP_DC); break;
         case BUTTON_A_LONG:
-            if (!running) {                             /* no leaving a run for the list */
-                go(SCREEN_LIST);
+            if (!running) {                             /* no leaving a run for the choice */
+                go(SCREEN_PICK);
             }
             break;
         case BUTTON_B_LONG:
@@ -1179,19 +1271,49 @@ static void build_screen(struct screen *s)
             /* the settings row has nothing to say, and no start: the message bar stays empty */
         } else if (f != 0) {
             program_message(s, block);
+        } else if (disk_count() == 0) {
+            /* The list is never empty, but the disk may be; with the disk mode off there is nothing to copy over. */
+            put_str(bar_msg, "USB disk is in settings");
+        } else {
+            put_str(bar_msg, "Pick a temperature");
+        }
+        break;
+    }
+    case SCREEN_PICK:
+        put_str(bar_title, "Manual heating");
+        preset_rows();
+        s->rows = pick_rows;
+        s->n_rows = PICK_ROWS;
+        pick_view = page_of(pick_view, pick_sel, PICK_ROWS);
+        s->view = pick_view;
+        s->sel = (int8_t)pick_sel;
+        s->can_start = can_start(prof_ok);
+        if (pick_sel == PICK_EDIT_ROW) {
+            put_str(bar_msg, "Right opens them to edit");
+        } else if (pick_sel == PICK_HAND_ROW) {
+            put_str(bar_msg, "Right sets it with buttons");
         } else if (notice[0] != '\0') {
             put_str(bar_msg, notice);
             s->msg_color = LCD_RED;
         } else if (block != 0) {
             put_str(bar_msg, block);
-        } else if (disk_count() == 0) {
-            /* The list is never empty, but the disk may be; with the disk mode off there is nothing to copy over. */
-            put_str(bar_msg, "USB disk is in settings");
         } else {
-            put_str(put_whole_c(put_str(bar_msg, "Heats to "), hold_dc), ", set by hand");
+            put_whole_c(put_str(bar_msg, "Right heats to "), settings_get((uint8_t)(SETTING_PRESET_1 + pick_sel)));
         }
         break;
-    }
+    case SCREEN_PRESETS:
+        put_str(bar_title, "Presets");
+        preset_rows();
+        s->rows = pick_rows;
+        s->n_rows = PRESETS;
+        presets_view = page_of(presets_view, presets_sel, PRESETS);
+        s->view = presets_view;
+        s->sel = (int8_t)presets_sel;
+        s->editing = settings_editing;
+        if (settings_editing) {
+            put_str(bar_msg, "Right keeps, left undoes");
+        }
+        break;
     case SCREEN_MANUAL:
         put_str(bar_title, "Manual heating");
         put_module(bar_title_right);
@@ -1314,6 +1436,7 @@ static void log_screen(const struct screen *s)
     static const char *const name[] = {
         [SCREEN_LIST] = "list", [SCREEN_MANUAL] = "manual", [SCREEN_STEPS] = "steps",
         [SCREEN_RUN] = "run", [SCREEN_END] = "end", [SCREEN_SETTINGS] = "settings", [SCREEN_DISK] = "disk",
+        [SCREEN_PICK] = "pick", [SCREEN_PRESETS] = "presets",
     };
     char line[sizeof logged];
     char *p = put_str(put_str(line, "scr "), name[s->id]);

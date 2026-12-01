@@ -23,6 +23,8 @@ enum screen_id {
     SCREEN_END,                 /* a run that finished or was stopped: the title says which */
     SCREEN_SETTINGS,            /* the settings, a row each, "name: value"; one of them may be open for editing */
     SCREEN_DISK,                /* the disk mode: the computer has the volume, the field holds the USB sign */
+    SCREEN_PICK,                /* the choice before manual heating: the four presets, by hand, edit the presets */
+    SCREEN_PRESETS,             /* the four presets, a row each, one of them may be open for editing */
 };
 
 #define SCREEN_CHART_COLS   128u /* one sample a pixel column of the chart (docs/UI.md 4) */
@@ -36,7 +38,7 @@ enum screen_id {
 /* A column of the plan where the program has nothing planned any more: that column of the dotted curve is empty. */
 #define SCREEN_PLAN_NONE    INT16_MIN
 
-/* One row of a list: a program of the disk, a step of a program, a setting, or the manual heating or settings row. */
+/* One row of a list: a program of the disk, a step of a program, a setting, a preset, or the manual heating or settings row. */
 struct screen_row {
     const char *text;           /* SCREEN_ROW_CHARS of it are seen */
     bool bad;                   /* a program that did not parse: drawn red, and red behind it when it is selected */
@@ -73,7 +75,7 @@ struct screen {
     /* What the buttons do here, on top of what the screen is (docs/UI.md 6). */
     bool running;               /* the plate is heating: no way back out of a run, and stop instead of start */
     bool can_start;             /* start is offered; it goes away when the application knows a start cannot work */
-    bool editing;               /* SCREEN_SETTINGS: the selected value is open, and the two taps change it */
+    bool editing;               /* SCREEN_SETTINGS, SCREEN_PRESETS: the selected value is open, and the two taps change it */
     bool action;                /* SCREEN_SETTINGS: the selected row does something instead of holding a value, so the
                                    hold starts it */
 
@@ -95,7 +97,7 @@ struct screen {
     const struct screen_chart *chart;   /* NULL: no run to draw */
     int16_t set_dc;                     /* where manual heating is told to go, 0.1 C */
 
-    /* The rows (SCREEN_LIST, SCREEN_STEPS, SCREEN_SETTINGS): n_rows of them, the page from view, sel inverted. */
+    /* The rows (SCREEN_LIST, SCREEN_STEPS, SCREEN_SETTINGS, SCREEN_PICK, SCREEN_PRESETS): n_rows of them, the page from view, sel inverted. */
     const struct screen_row *rows;
     uint8_t n_rows;             /* all there are, not the ones seen: the scroll bar is drawn from it */
     uint8_t view;               /* the first row of the page */

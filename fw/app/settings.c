@@ -43,6 +43,10 @@ static const struct setting_info infos[SETTING_COUNT] = {
     [SETTING_PD_POWER_W]    = { "PD power",   0,    140, 1, 0 },
     [SETTING_TIP_OFFSET_DC] = { "Tip offset", -200, 200, 5, 0 },
     [SETTING_TILT]          = { "Tilt",       0,    1,   1, 1 },
+    [SETTING_PRESET_1]      = { "Preset 1",   500,  3500, 50, 1000 },
+    [SETTING_PRESET_2]      = { "Preset 2",   500,  3500, 50, 1500 },
+    [SETTING_PRESET_3]      = { "Preset 3",   500,  3500, 50, 2150 },
+    [SETTING_PRESET_4]      = { "Preset 4",   500,  3500, 50, 2450 },
 };
 
 static int16_t values[SETTING_COUNT];
@@ -165,6 +169,11 @@ char *settings_value(uint8_t s, char *out)
         out = put_uint(out, a % 10u);
         return put_str(out, " C");
     }
+    case SETTING_PRESET_1:
+    case SETTING_PRESET_2:
+    case SETTING_PRESET_3:
+    case SETTING_PRESET_4:
+        return put_str(put_uint(out, (unsigned)(v + 5) / 10u), " C");
     default:
         return put_uint(out, (unsigned)v);
     }

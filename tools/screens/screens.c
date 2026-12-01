@@ -289,6 +289,14 @@ static const struct screen_row settings_rows[] = {
 };
 
 #define SETTINGS_ROWS   (sizeof settings_rows / sizeof settings_rows[0])
+
+/* The choice before manual heating as main.c builds it: the four presets of fw/app/settings.c, then the two entries. */
+static const struct screen_row pick_rows[] = {
+    { "100C", false }, { "150C", false }, { "215C", false }, { "245C", false },
+    { "Set by hand", false }, { "Edit presets", false },
+};
+
+#define PICK_ROWS       (sizeof pick_rows / sizeof pick_rows[0])
 #define REFLOW_FULL     "Stock reflow for 1.6mm PCB"
 
 /*
@@ -381,13 +389,13 @@ static void list_home(void)
     screen_draw(&s);
 }
 
-/* "Список: выбрана температура вручную": the manual row talks about itself in the same language. */
+/* "Список: выбрана температура вручную": the right hold opens the choice, nothing starts from this row. */
 static void list_manual(void)
 {
     struct screen s = {
-        .id = SCREEN_LIST, .can_start = true,
+        .id = SCREEN_LIST,
         .title = "Manual heating", .title_color = LCD_YELLOW,
-        .msg = "Heats to 100C, set by hand", .msg_color = LCD_WHITE,
+        .msg = "Pick a temperature", .msg_color = LCD_WHITE,
         .rows = list_rows, .n_rows = LIST_ROWS, .view = 0, .sel = 0,
     };
 
@@ -398,7 +406,7 @@ static void list_manual(void)
 static void list_empty(void)
 {
     struct screen s = {
-        .id = SCREEN_LIST, .can_start = true,
+        .id = SCREEN_LIST,
         .title = "Manual heating", .title_color = LCD_YELLOW,
         .msg = "USB disk is in settings", .msg_color = LCD_WHITE,
         .rows = list_rows_empty, .n_rows = 2, .view = 0, .sel = 0,
@@ -629,6 +637,84 @@ static void blank(void)
     bytes = bands = 0;
 }
 
+/* "Выбор температуры": a preset selected, the right hold heats to it. */
+static void pick_preset(void)
+{
+    struct screen s = {
+        .id = SCREEN_PICK, .can_start = true,
+        .title = "Manual heating", .title_color = LCD_YELLOW,
+        .msg = "Right heats to 215C", .msg_color = LCD_WHITE,
+        .rows = pick_rows, .n_rows = PICK_ROWS, .view = 0, .sel = 2,
+    };
+
+    screen_draw(&s);
+}
+
+/* "Выбор температуры: вручную": the row before the last, the hold of the right button opens the setpoint. */
+static void pick_hand(void)
+{
+    struct screen s = {
+        .id = SCREEN_PICK,
+        .title = "Manual heating", .title_color = LCD_YELLOW,
+        .msg = "Right sets it with buttons", .msg_color = LCD_WHITE,
+        .rows = pick_rows, .n_rows = PICK_ROWS, .view = PICK_ROWS - SCREEN_ROWS_SEEN, .sel = PICK_ROWS - 2,
+    };
+
+    screen_draw(&s);
+}
+
+/* "Выбор температуры: правка": the last row, the hold of the right button opens the presets. */
+static void pick_edit(void)
+{
+    struct screen s = {
+        .id = SCREEN_PICK,
+        .title = "Manual heating", .title_color = LCD_YELLOW,
+        .msg = "Right opens them to edit", .msg_color = LCD_WHITE,
+        .rows = pick_rows, .n_rows = PICK_ROWS, .view = PICK_ROWS - SCREEN_ROWS_SEEN, .sel = PICK_ROWS - 1,
+    };
+
+    screen_draw(&s);
+}
+
+/* "Выбор температуры: нагрев невозможен": the reason instead of the hint, and no start. */
+static void pick_blocked(void)
+{
+    struct screen s = {
+        .id = SCREEN_PICK,
+        .title = "Manual heating", .title_color = LCD_YELLOW,
+        .msg = "Put a plate on to start", .msg_color = LCD_WHITE,
+        .rows = pick_rows, .n_rows = PICK_ROWS, .view = 0, .sel = 2,
+    };
+
+    screen_draw(&s);
+}
+
+/* "Предустановки": the third one selected, nothing open. */
+static void presets_list(void)
+{
+    struct screen s = {
+        .id = SCREEN_PRESETS,
+        .title = "Presets", .title_color = LCD_YELLOW,
+        .msg = "", .msg_color = LCD_WHITE,
+        .rows = pick_rows, .n_rows = 4, .view = 0, .sel = 2,
+    };
+
+    screen_draw(&s);
+}
+
+/* "Предустановки: правка": the same row open, the taps change it. */
+static void presets_edit(void)
+{
+    struct screen s = {
+        .id = SCREEN_PRESETS, .editing = true,
+        .title = "Presets", .title_color = LCD_YELLOW,
+        .msg = "Right keeps, left undoes", .msg_color = LCD_WHITE,
+        .rows = pick_rows, .n_rows = 4, .view = 0, .sel = 2,
+    };
+
+    screen_draw(&s);
+}
+
 static const struct picture {
     const char *name;
     void (*draw)(void);
@@ -644,6 +730,12 @@ static const struct picture {
     { "settings_list", settings_list },
     { "settings_edit", settings_edit },
     { "settings_disk_row", settings_disk_row },
+    { "pick_preset", pick_preset },
+    { "pick_hand", pick_hand },
+    { "pick_edit", pick_edit },
+    { "pick_blocked", pick_blocked },
+    { "presets_list", presets_list },
+    { "presets_edit", presets_edit },
     { "disk", disk },
     { "program_steps", program_steps },
     { "program_run", program_run },
