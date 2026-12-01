@@ -76,7 +76,7 @@ FORCE:
 
 .DEFAULT_GOAL := help
 
-.PHONY: help loader app fonts screens pdtest miniware install stock bench-env flash info log log-follow btlog fault press dump clean FORCE
+.PHONY: help loader app fonts screens emulator pdtest miniware install stock bench-env flash info log log-follow btlog fault press dump clean FORCE
 
 help:
 	@echo "make loader     build $(LOADER_HEX): the loader (flash 0x08010000-0x08011FFF), in the form of the stock Miniware hex"
@@ -84,6 +84,7 @@ help:
 	@echo "BTLOG=1 with make app or make flash builds the application into $(BUILD)/app-btlog/ with the WCH Bluetooth library: it broadcasts the log in advertising, nothing else (make btlog)"
 	@echo "make fonts      regenerate fw/app/fonts.c and fonts.h from vendor/fonts/"
 	@echo "make screens    draw the screens with the firmware's own drawing code into $(BUILD)/screens/*.png"
+	@echo "make emulator   build docs/emulator/index.html: the firmware in WebAssembly inside a drawing of the plate, one file for a browser"
 	@echo "make pdtest     build and run the host test of the USB PD message layer (fw/app/pd_msg.c)"
 	@echo "make miniware   download the stock Miniware firmware into vendor/miniware/ (make stock fetches the V3.02 zip itself)"
 	@echo "make clean      remove build output"
@@ -125,6 +126,25 @@ screens: $(SCREENS_SRC) tools/screens/ch32f20x.h tools/screens/png.py
 	for f in $(SCREENS_DIR)/*-4x.png; do \
 	    case $$f in *big_font*) continue;; esac; \
 	    cp $$f docs/screens/$$(basename $$f -4x.png).png; done
+
+# The emulator of the plate for a browser: the firmware's own drawing code and the main loop of fw/app/main.c,
+# built to WebAssembly against the model of tools/proto/proto.c, go with the drawing of the body
+# (tools/proto/shell.html) into the one file docs/emulator/index.html, which opens from a disk as well as from a
+# web page. EMCC is the emscripten compiler of this computer, not CROSS.
+EMCC         ?= emcc
+PROTO_SRC    := tools/proto/proto.c fw/app/screen.c fw/app/chart.c fw/app/profile.c fw/app/lcd.c \
+                fw/app/fonts.c fw/app/settings.c
+
+emulator: docs/emulator/index.html
+
+docs/emulator/index.html: $(PROTO_SRC) fw/app/main.c tools/proto/shell.html tools/proto/overrides.h \
+    tools/proto/ch32f20x.h tools/proto/rework_v2.gcode $(wildcard profiles/*.gcode)
+	mkdir -p $(@D)
+	$(EMCC) -std=c11 -Wall -Wextra -Wno-format -O1 -Ifw/common -Itools/proto \
+	    -include tools/proto/overrides.h $(PROTO_SRC) \
+	    -sSINGLE_FILE=1 -sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU16 \
+	    --embed-file profiles@/gcode --embed-file tools/proto/rework_v2.gcode@/gcode/rework_v2.gcode \
+	    --shell-file tools/proto/shell.html -o $@
 
 # The USB PD message layer on this computer: fw/app/pd_msg.c is pure, so the test builds it with the host compiler.
 PDTEST_DIR   := $(BUILD)/pdtest

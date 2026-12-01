@@ -5,7 +5,7 @@
 <title>MHP50 screen prototype</title>
 <style>
   body { background:#1e1e1e; color:#bbb; margin:0; padding:24px; display:flex; flex-direction:column;
-         align-items:center; gap:22px; font:14px ui-monospace, Menlo, Consolas, "Courier New", monospace; }
+         align-items:center; gap:20px; font:14px ui-monospace, Menlo, Consolas, "Courier New", monospace; }
   #row { display:flex; align-items:center; gap:26px; }
   #bezel { padding:14px; background:#0c0c0c; border-radius:8px; }
   #lcd { display:block; width:640px; height:320px; background:#000; }
@@ -15,9 +15,10 @@
   .btn .fill { position:absolute; left:0; right:0; bottom:0; height:0; background:#2a8ad6; opacity:.85; }
   .btn.fired { border-color:#4cd964; }
   .btn.fired .fill { background:#4cd964; }
-  .ctl { display:flex; gap:34px; align-items:center; }
+  .ctl { display:flex; gap:34px; align-items:center; flex-wrap:wrap; justify-content:center; }
   .ctl label { margin-right:8px; cursor:pointer; }
   .ctl span.k { color:#777; margin-right:10px; }
+  .hint { color:#666; max-width:860px; text-align:center; line-height:1.6; }
 </style>
 </head>
 <body>
@@ -32,323 +33,781 @@
     <label><input type="radio" name="speed" value="10"> &times;10</label>
     <label><input type="radio" name="speed" value="60"> &times;60</label></div>
   <div><span class="k">socket</span>
-    <label><input type="radio" name="plate" value="plate" checked> plate</label>
-    <label><input type="radio" name="plate" value="none"> none</label>
-    <label><input type="radio" name="plate" value="iron"> soldering iron</label></div>
+    <label><input type="radio" name="module" value="plate" checked> plate</label>
+    <label><input type="radio" name="module" value="none"> none</label>
+    <label><input type="radio" name="module" value="iron"> soldering iron</label></div>
   <div><span class="k">power</span>
     <label><input type="radio" name="power" value="dc" checked> DC jack</label>
-    <label><input type="radio" name="power" value="usb"> USB</label></div>
+    <label><input type="radio" name="power" value="usb"> USB, no PD</label>
+    <label><input type="radio" name="power" value="pd"> PD charger</label></div>
 </div>
+<p class="hint">
+  Short press moves, a long press of the left button opens the selected row and goes back, a long press of the
+  right button does what the row is for. The page opens on any screen through the hash:
+  <code>#B,120s</code> starts the selected row and runs it two minutes,
+  <code>#a,B</code> opens the settings, <code>#empty</code> empties the disk,
+  and <code>plate|none|iron</code>, <code>dc|usb|pd</code>, <code>light=9</code> set the switches.
+</p>
 
 <script>
 "use strict";
-/* ---------- constants (docs/UI.md, docs/SPEC.md) ---------- */
-const COL = { yellow:"#ffd400", white:"#ffffff", grey:"#7a7a7a", cyan:"#4fc3ff",
-              red:"#ff3b30", green:"#34d058", black:"#000000" };
-const TOL = 2.0;          // P150, +-2.0 C
-const SETTLE_RAMP = 5;    // P151, s
-const SETTLE_HOLD = 20;   // P152, s
-const GIVE_UP = 120;      // s beyond the planned time of a step
-const AMBIENT = 24;
-const TAP_MIN_MS = 80, HOLD_MS = 700;
-const COLS = 96;          // chart columns, one per pixel (docs/UI.md section 4)
-const MANUAL_SPC = 5;     // seconds per column in manual heating
 
-/* ---------- simulated disk ---------- */
-// Steps: ramp = K203 (target, seconds), hold = K107, cool = K201 (wait until the plate is at or below target).
+/* ===========================================================================
+ * The screen in its own pixels: 160 x 80, drawn on the canvas at four times
+ * the size. Every number below is the one the firmware uses, so moving a
+ * label here is moving it on the plate (docs/UI.md 2, fw/app/screen.c).
+ * ======================================================================== */
+const BAR_CHARS = 26, ROW_CHARS = 21;           /* of the two bars and of a list row */
+const TEXT_W = 6, TEXT_H = 12;                  /* the text font, 6 x 12 */
+const TITLE_Y = 0, MSG_Y = 68;
+const ZONE_Y = 12, ZONE_H = 56;                 /* everything between the two bars */
+const COL_L = 0, COL_R = 148, ICON_BOX = 12, MARK_H = 3;
+const TAP_Y = ZONE_Y + 8;                       /* the icon of a tap, its mark under it */
+const HOLD_Y = TAP_Y + ICON_BOX + MARK_H + 9;   /* the icon of a hold, its mark under it */
+const SEP_L = 13, SEP_R = 145, SEP_W = 2;
+const FIELD_X = 16, FIELD_W = 128;              /* the field: 128 x 56 */
+const ROW_W = 126, ROW_H = 12, ROWS_SEEN = 4;
+const SCROLL_X = 142, SCROLL_W = 2, SCROLL_H = 48;
+const BIG_Y = ZONE_Y, BIG_ADV = 16, UNIT_Y = 16;    /* the big number, and the C after it */
+const LINE2_Y = 48;                             /* "set to 100C" under the big number */
+const CHART_Y = 46, CHART_H = 21, CHART_AXIS_Y = 67;
+
+/* The colours of fw/app/lcd.h, RGB565 written out. */
+const COL = { white:"#ffffff", yellow:"#ffff00", cyan:"#00ffff", grey:"#7b7d7b",
+              red:"#ff0000", green:"#00ff00", black:"#000000" };
+
+/* ---------- the run, as the firmware runs it ---------- */
+const COLS = 128;                               /* chart samples, one a pixel column (docs/UI.md 4) */
+const PLAN_COLS = COLS - COLS / 6;              /* 107: the rest is the reserve a slow run eats */
+const MANUAL_SPC = 5, MANUAL_HEADROOM = 20;     /* seconds a column and degrees of axis, manual heating */
+const TOL = 2.0;                                /* P150, the tolerance of the waits */
+const SETTLE_RAMP = 5, SETTLE_HOLD = 20;        /* P151, P152, seconds */
+const GIVE_UP = 300;                            /* seconds a step gets beyond its planned time (fw/app/profile.h) */
+const BY_TIME_OVER = 10.0;                      /* a line starting this far above its target waits for nothing */
+const AMBIENT = 24;
+const HOT_C = 50;                               /* the big number turns red above this */
+const MANUAL_TOL = 2.0;                         /* how near manual heating calls itself "At temperature" */
+const SET_MIN = 50, SET_MAX = 350, SET_STEP = 5, SET_START = 100;   /* manual heating, C */
+const VIN_MIN_MV = 8000;                        /* less than this cannot heat (fw/app/regulator.h) */
+
+/* A press has to outlive one 15 ms scan to count; held past HOLD_MS it fires as a hold (fw/app/buttons.c). */
+const TAP_MIN_MS = 16, HOLD_MS = 700;
+
+/* ===========================================================================
+ * The button icons of docs/UI.md 3, exactly the pictures of icon_bits in
+ * fw/app/screen.c: '#' is a lit pixel, anything else is black. Twelve rows of
+ * twelve, so a redrawn icon here is the icon on the glass.
+ * ======================================================================== */
+const ICONS = {
+  up: `
+    ............
+    .....##.....
+    ....####....
+    ...######...
+    ..########..
+    .##########.
+    ....####....
+    ....####....
+    ....####....
+    ....####....
+    ............
+    ............`,
+  down: `
+    ............
+    ....####....
+    ....####....
+    ....####....
+    ....####....
+    .##########.
+    ..########..
+    ...######...
+    ....####....
+    .....##.....
+    ............
+    ............`,
+  colder: `
+    ............
+    ............
+    ............
+    ............
+    ............
+    ..########..
+    ..########..
+    ............
+    ............
+    ............
+    ............
+    ............`,
+  hotter: `
+    ............
+    ............
+    .....##.....
+    .....##.....
+    .....##.....
+    ..########..
+    ..########..
+    .....##.....
+    .....##.....
+    .....##.....
+    ............
+    ............`,
+  start: `
+    ............
+    ....#.......
+    ....##......
+    ....###.....
+    ....####....
+    ....#####...
+    ....#####...
+    ....####....
+    ....###.....
+    ....##......
+    ....#.......
+    ............`,
+  stop: `
+    ............
+    ............
+    ..########..
+    ..########..
+    ..########..
+    ..########..
+    ..########..
+    ..########..
+    ..########..
+    ..########..
+    ............
+    ............`,
+  back: `
+    ............
+    ............
+    .....##.....
+    ....###.....
+    ...####.....
+    ..##########
+    ..##########
+    ...####.....
+    ....###.....
+    .....##.....
+    ............
+    ............`,
+  set: `
+    ............
+    ....##...#..
+    ....##......
+    ....##...#..
+    ....##......
+    ....##...#..
+    ....##......
+    ...####.....
+    ..######....
+    ..######....
+    ...####.....
+    ............`,
+  steps: `
+    ............
+    ............
+    ..##.######.
+    ............
+    ............
+    ..##.######.
+    ............
+    ............
+    ..##.######.
+    ............
+    ............
+    ............`,
+  gear: `
+    ....####....
+    .##.####.##.
+    .##########.
+    ..###..###..
+    ####....####
+    ####....####
+    ####....####
+    ####....####
+    ..###..###..
+    .##########.
+    .##.####.##.
+    ....####....`,
+  done: `
+    ............
+    ..........##
+    .........###
+    ........###.
+    ##.....###..
+    ###...###...
+    .###.###....
+    ..#####.....
+    ...###......
+    ....#.......
+    ............
+    ............`,
+  edit: `
+    ............
+    ........##..
+    .......####.
+    ......#####.
+    .....####...
+    ....####....
+    ...####.....
+    ..####......
+    .####.......
+    .###........
+    .##.........
+    ............`,
+};
+
+/* The Morse mark under an icon: a dot for a tap, a dash for a hold (fw/app/lcd.c). */
+const MARKS = {
+  tap: `
+    .....##.....
+    ....####....
+    .....##.....`,
+  hold: `
+    ..########..
+    .##########.
+    ..########..`,
+};
+
+/* "#" rows of a picture above into an array of rows of pixels. */
+function bitmap(art) {
+  return art.trim().split("\n").map(l => l.trim());
+}
+
+/* ===========================================================================
+ * The disk: the G-code programs the plate would find on its volume. Steps are
+ * the G-code lines of docs/UI.md 5: ramp = K203 (target in so many seconds),
+ * hold = K107 (jump, then hold), cool = K201 (wait until the plate is down),
+ * and the zero-time fan, beep and light of M200, K150 and M150.
+ * ======================================================================== */
 const PROGRAMS = [
   { file:"reflow.gcode", name:"Stock reflow", full:"Stock reflow for 1.6mm PCB",
     steps:[ {type:"ramp", target:150, secs:60}, {type:"hold", target:165, secs:60}, {type:"ramp", target:235, secs:20},
             {type:"hold", target:235, secs:45}, {type:"ramp", target:50, secs:235} ] },
   { file:"leadfree.gcode", name:"Lead-free 245C",
     steps:[ {type:"ramp", target:150, secs:60}, {type:"hold", target:165, secs:60}, {type:"ramp", target:245, secs:40},
-            {type:"hold", target:245, secs:45}, {type:"ramp", target:60, secs:300} ] },   // last one is K203 S60 M5
+            {type:"hold", target:245, secs:45}, {type:"ramp", target:60, secs:300} ] },
   { file:"dry80.gcode", name:"Dry 80C 20min",
     steps:[ {type:"ramp", target:80, secs:60}, {type:"hold", target:80, secs:1200}, {type:"cool", target:50, secs:0} ] },
-  { file:"rework_v2.gcode", name:null, bad:5, steps:[] }
+  { file:"rework_v2.gcode", name:null, bad:5, steps:[] },
 ];
-// The empty-disk screen: open the file with #empty.
-const DISK = location.hash === "#empty" ? [] : PROGRAMS;
 
-/* ---------- state ---------- */
-const S = {
-  T: AMBIENT, sp: 0, plate: "plate", power: "dc", speed: 1,
-  screen: "list", spPlate: 100, spIron: 300,   // the list is home: that is where the plate wakes up
-  sel: 0,            // selected list row: 0 = manual heating, 1.. = DISK[sel-1]
-  view: 0,           // first visible row of a list
-  heat: null,        // { kind:"manual"|"prog", t, T0, prog, R, chart }
-  end: null,         // the screen of a finished or stopped run
-  lastFault: null, msg: null
+/* The disk can also be empty: open the page with #empty. */
+let DISK = PROGRAMS;
+
+/* ===========================================================================
+ * The settings of docs/UI.md 5, the five values of fw/app/settings.c and the
+ * disk mode after them, which is not a value but a door.
+ * ======================================================================== */
+const SETTINGS = [
+  { name:"Backlight",  min:1,    max:9,   step:1, def:7,  show:v => String(v) },
+  { name:"Beep",       min:0,    max:1,   step:1, def:1,  show:v => v !== 0 ? "on" : "off" },
+  { name:"DC power",   min:36,   max:150, step:1, def:90, show:v => v + " W" },
+  { name:"PD power",   min:0,    max:140, step:1, def:0,  show:v => v + " W" },
+  /* Tip offset is kept in tenths of a degree, as the firmware keeps it. */
+  { name:"Tip offset", min:-200, max:200, step:5, def:0,  show:v => (v < 0 ? "-" : "") +
+      Math.floor(Math.abs(v) / 10) + "." + (Math.abs(v) % 10) + " C" },
+  /* Off takes the tilt sensor out of the start checks and out of the run. */
+  { name:"Tilt",       min:0,    max:1,   step:1, def:1,  show:v => v !== 0 ? "on" : "off" },
+];
+const SET_BACKLIGHT = 0, SET_BEEP = 1, SET_TIP = 4, SET_TILT = 5;
+const DISK_ROW = SETTINGS.length;               /* the "USB disk" row comes after the values */
+const SETTINGS_ROWS = SETTINGS.length + 1;
+const SET = SETTINGS.map(s => s.def);
+
+/* ===========================================================================
+ * What is plugged in and what feeds the plate. A PD charger heats, bare USB
+ * does not: that is the whole of "USB power cannot heat" (fw/app/heater.c).
+ * ======================================================================== */
+const POWER = {
+  dc:  { name:"DC",    mv:19000, pd:false },
+  usb: { name:"USB-C", mv:5000,  pd:false },
+  pd:  { name:"USB-C", mv:20000, pd:true },
 };
-// Conditions the page switches cannot raise; set from the console (window.sim).
-const H = { volts: 19, contact: true, tilt: true, maxRate: 1.5, plateMax: 400 };
+const MODULES = {
+  plate: { kind:"plate", title:"BS50_1", max:350 },
+  none:  { kind:"none",  title:"",       max:350 },
+  iron:  { kind:"iron",  title:"SA115",  max:400 },
+};
 
-/* ---------- helpers ---------- */
+/* ===========================================================================
+ * State
+ * ======================================================================== */
+const S = {
+  T: AMBIENT,                 /* the plate itself, C; what the screen shows adds the tip offset */
+  sp: 0,                      /* the setpoint the heater drives to, C; 0 is off */
+  module: "plate", power: "dc", speed: 1,
+  screen: "list",             /* list manual steps run end settings disk */
+  hold: SET_START,            /* manual heating, C */
+  sel: 0, view: 0,            /* the list: row 0 is manual heating, the last row is the settings */
+  stepsView: 0, followed: -1,
+  setSel: 0, setView: 0, editing: false, setWas: 0,
+  heat: null,                 /* { kind:"manual"|"prog", t, prog, R } while a run goes */
+  end: null,                  /* what the screen of a finished or stopped run says */
+  notice: null,               /* a start refused in the moment of the press: red until the next try */
+  lastFault: null,            /* how the last run ended badly: red on the manual screen */
+};
+
+/* Conditions no switch on the page raises; set them from the console (window.sim). */
+const H = { contact: true, tilt: true, maxRate: 2.5, gain: 1.5, vin_mv: null };
+
+/* ---------- small helpers ---------- */
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
-function fmtD(s, mode) {                       // "42 s" under 100 s, then "7 min"
-  s = mode === "round" ? Math.round(s) : mode === "floor" ? Math.floor(s) : Math.ceil(s);
-  return s < 100 ? s + " s" : Math.round(s / 60) + " min";
+const nowPower = () => POWER[S.power];
+const nowModule = () => MODULES[S.module];
+const vinMv = () => H.vin_mv !== null ? H.vin_mv : nowPower().mv;
+/* The plate as everything sees it: the measured temperature plus the tip offset (fw/app/module.c). */
+const plateC = () => S.T + SET[SET_TIP] / 10;
+const plateKnown = () => nowModule().kind === "plate";
+const maxC = () => nowModule().max;
+
+/* A span of time as the bars write it: seconds up to 100 seconds, minutes beyond that. */
+function span(s) {
+  s = Math.max(0, Math.round(s));
+  return s < 100 ? s + " s" : Math.floor((s + 30) / 60) + " min";
 }
-function mmss(s) { s = Math.ceil(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+/* m:ss, the minutes without a leading zero. */
+function mmss(s) {
+  s = Math.max(0, Math.ceil(s));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
 const planTotal = p => p.steps.reduce((a, s) => a + s.secs, 0);
-const planMax = p => Math.max(...p.steps.map(s => s.target));
+const planPeak = p => p.steps.reduce((a, s) => Math.max(a, s.target), 0);
 const progName = p => p.name || p.file;
 const progFull = p => p.full || progName(p);
-function summary(p) {
-  return p.steps.length + " steps, up to " + planMax(p) + "C, " + fmtD(planTotal(p), "round");
-}
-const floor10 = x => Math.floor(x / 10) * 10, ceil10 = x => Math.ceil(x / 10) * 10;
-const selProg = () => S.sel > 0 ? DISK[S.sel - 1] : null;     // null = the manual row
-const nRows = () => DISK.length + 1;
+const summary = p => p.steps.length + " steps, " + planPeak(p) + "C, " + span(planTotal(p));
+const floor10 = x => Math.floor(x / 10) * 10;
+const ceil10 = x => Math.ceil(x / 10) * 10;
 
-/* ---------- start conditions ---------- */
-// Reasons known in advance: "start" is not offered and the message bar says why.
-function noStart(prog) {
-  if (prog && prog.bad) return "Bad program, line " + prog.bad;
-  if (S.plate === "none") return "Put a plate on to start";
-  if (S.plate === "iron") return "This tip cannot heat yet";
-  if (S.power === "usb") return "USB power cannot heat";
-  if (H.volts < 8) return "Power too low to heat";
-  if (prog) {
-    const i = prog.steps.findIndex(s => s.target > H.plateMax);
-    if (i >= 0) return "Line " + (i + 2) + " asks too much heat";
-  }
+const nRows = () => DISK.length + 2;            /* manual heating, the files, the settings */
+const selSettings = () => S.sel === nRows() - 1;
+const selProg = () => S.sel !== 0 && !selSettings() ? DISK[S.sel - 1] : null;
+
+/* ===========================================================================
+ * What stops a start. The reasons known in advance take the start icon away
+ * and stand in the message bar; the two found in the moment of the press come
+ * back as a red line (docs/UI.md 5, start_block() in fw/app/main.c).
+ * ======================================================================== */
+function startBlock() {
+  const m = nowModule();
+  if (m.kind === "none") return "Put a plate on to start";
+  if (m.kind !== "plate") return "This tip cannot heat yet";
+  if (S.power !== "dc" && !nowPower().pd) return "USB power cannot heat";
+  if (vinMv() < VIN_MIN_MV) return "Power too low to heat";
   return null;
 }
-
-function attemptStart(prog) {
-  S.msg = null; S.lastFault = null;
-  if (noStart(prog)) return;
-  // The two refusals found only at the moment of start; the screen stays as it was.
-  if (!H.contact) { S.msg = { t: "No plate contact", c: COL.red }; return; }
-  if (!H.tilt)    { S.msg = { t: "Tilt sensor is dead", c: COL.red }; return; }
-  if (!prog) {
-    S.heat = { kind: "manual", t: 0, T0: S.T, chart: manualChart(S.T) };
-    S.sp = S.spPlate;
-    S.screen = "manual"; S.view = 0;
-  } else {
-    S.heat = { kind: "prog", t: 0, T0: S.T, prog, R: { i: -1 }, chart: progChart(prog, S.T) };
-    S.sp = S.T;
-    S.screen = "run"; S.view = 0;
-    enterStep(0); stepRun(0);
-  }
-  sample();
+/* The same for the program of the selected row. */
+function programBlock(p) {
+  if (!p) return null;
+  if (p.bad) return "Bad program, line " + p.bad;
+  const i = p.steps.findIndex(s => s.target > maxC());
+  if (i >= 0) return "Line " + (i + 2) + " asks too much heat";
+  return null;
+}
+/* Whether this screen offers start for what is selected now. */
+function canStart() {
+  if (startBlock()) return false;
+  if (S.screen === "manual" || (S.screen === "list" && S.sel === 0)) return true;
+  const p = S.screen === "steps" || S.screen === "list" ? selProg() : null;
+  return !!p && !programBlock(p);
 }
 
-/* ---------- chart (docs/UI.md section 4) ---------- */
-// Planned setpoint at second t of a program; null after the planned end.
+/* ===========================================================================
+ * The chart of docs/UI.md 4: a plan laid out once at the start, a ring of
+ * measured samples over it. fw/app/chart.c, number for number.
+ * ======================================================================== */
+const PLAN_NONE = null;
+const CH = { plan: new Array(COLS).fill(PLAN_NONE), fact: new Array(COLS).fill(0),
+             n: 0, head: 0, taken: 0, spc: 1, lo: 0, hi: 10, hasPlan: false, ready: false };
+
+/* The setpoint the profile plans for t seconds into the run, or PLAN_NONE past its planned end. */
 function planAt(p, T0, t) {
   let from = T0, t0 = 0;
   for (const st of p.steps) {
-    if (st.type === "ramp") {
-      if (t <= t0 + st.secs) return from + (st.target - from) * (st.secs ? (t - t0) / st.secs : 1);
-      t0 += st.secs; from = st.target;
-    } else if (st.type === "hold") {
-      if (t <= t0 + st.secs) return st.target;
-      t0 += st.secs; from = st.target;
+    const d = st.secs;
+    if (t < t0 + d) {
+      if (st.type === "ramp") return Math.round(from + (st.target - from) * (t - t0) / d);
+      return st.target;
     }
+    t0 += d;
+    if (st.type !== "fan" && st.type !== "beep" && st.type !== "light") from = st.target;
   }
-  return null;
-}
-function fillPlan(ch) {
-  ch.plan = [];
-  for (let c = 0; c < COLS; c++) ch.plan.push(planAt(ch.prog, ch.T0, c * ch.spc));
-}
-function progChart(p, T0) {
-  const total = planTotal(p), lo = floor10(Math.min(20, T0)), peak = planMax(p);
-  const ch = { kind: "prog", prog: p, T0, spc: Math.max(1, Math.ceil(total / 80)), lo,
-               hi: ceil10(peak + 0.1 * (peak - lo)), fact: [] };
-  fillPlan(ch);
-  return ch;
-}
-function manualChart(T0) {
-  return { kind: "manual", spc: MANUAL_SPC, lo: floor10(Math.min(20, T0)), hi: ceil10(S.spPlate + 20),
-           sp: S.spPlate, fact: [] };
-}
-// One fact sample per column; the scale doubles once when the run eats the reserve columns.
-function sample() {
-  const Hh = S.heat; if (!Hh) return;
-  const ch = Hh.chart;
-  if (ch.kind === "manual") {
-    ch.sp = S.spPlate;
-    if (ch.sp + 20 > ch.hi) ch.hi = ceil10(ch.sp + 20);
-    ch.fact[Math.floor(Hh.t / ch.spc)] = Math.round(S.T);
-    return;
-  }
-  let col = Math.floor(Hh.t / ch.spc);
-  if (col >= COLS) {
-    ch.spc *= 2;
-    ch.fact = ch.fact.filter((_, i) => i % 2 === 0);
-    fillPlan(ch);
-    col = Math.floor(Hh.t / ch.spc);
-  }
-  ch.fact[col] = Math.round(S.T);
+  return t <= t0 ? Math.round(from) : PLAN_NONE;
 }
 
-/* ---------- program run ---------- */
+function chartBegin(T0, spc, hasPlan) {
+  CH.spc = Math.max(1, spc);
+  CH.hasPlan = hasPlan;
+  CH.taken = 0; CH.n = 0; CH.head = 0;
+  CH.lo = floor10(Math.min(20, Math.round(T0)));
+  CH.hi = CH.lo + 10;
+  CH.ready = true;
+  CH.fact.fill(0);
+  CH.plan.fill(PLAN_NONE);
+}
+function chartTop(top) { CH.hi = top > CH.lo ? top : CH.lo + 10; }
+
+function chartStartProfile(p, T0) {
+  chartBegin(T0, Math.ceil(planTotal(p) / PLAN_COLS), true);
+  const peak = Math.round(Math.max(planPeak(p), T0));
+  chartTop(ceil10(peak + (peak > CH.lo ? Math.floor((peak - CH.lo) / 10) : 0)));
+  for (let i = 0; i < COLS; i++) CH.plan[i] = planAt(p, T0, i * CH.spc);
+}
+function chartStartManual(T0, set) {
+  chartBegin(T0, MANUAL_SPC, false);
+  chartTop(Math.round(set) + MANUAL_HEADROOM);
+  chartManualSet(set);
+}
+/* Manual heating has no plan: the dotted line is the setpoint, right across. */
+function chartManualSet(set) {
+  if (CH.hasPlan) return;
+  const v = Math.round(set);
+  CH.plan.fill(v);
+  if (v > CH.hi) CH.hi = v + MANUAL_HEADROOM;
+}
+function chartPut(v) {
+  CH.fact[CH.head] = Math.round(v);
+  CH.head = (CH.head + 1) % COLS;
+  if (CH.n < COLS) CH.n++;
+  CH.taken++;
+}
+/* A program that ate the reserve columns: seconds a column double, both curves thin out. */
+function chartThin() {
+  for (let i = 0; i < COLS / 2; i++) { CH.fact[i] = CH.fact[2 * i]; CH.plan[i] = CH.plan[2 * i]; }
+  for (let i = COLS / 2; i < COLS; i++) CH.plan[i] = PLAN_NONE;
+  CH.n = CH.head = CH.taken = COLS / 2;
+  CH.spc *= 2;
+}
+function chartSample(v, t) {
+  if (!CH.ready) return;
+  for (let guard = 0; guard < COLS; guard++) {
+    const col = Math.floor(t / CH.spc);
+    if (CH.taken > col) return;
+    if (CH.hasPlan && CH.taken === COLS) { chartThin(); continue; }
+    chartPut(v);
+  }
+}
+
+/* ===========================================================================
+ * The profile runner of fw/app/profile.c: the setpoint walks by time, but a
+ * heating step does not end until the plate has held the target.
+ * ======================================================================== */
+function stepRows(p) {
+  let from = -Infinity;
+  return p.steps.map(s => {
+    let t;
+    if (s.type === "hold") t = "hold " + s.target + "C " + mmss(s.secs);
+    else if (s.type === "cool") t = "cool to " + s.target + "C";
+    else if (s.type === "fan") t = "fan " + s.arg + "%";
+    else if (s.type === "beep") t = "beep";
+    else if (s.type === "light") t = "light";
+    else t = (s.target >= from ? "up to " : "cool ") + s.target + "C " + mmss(s.secs);
+    if (s.type !== "fan" && s.type !== "beep" && s.type !== "light") from = s.target;
+    return { text: t };
+  });
+}
+
 function enterStep(i) {
   const R = S.heat.R, st = S.heat.prog.steps[i];
-  R.i = i; R.ts = 0; R.settle = 0; R.inHold = false; R.holdT = 0;
-  R.sp0 = S.sp;
-  R.below = st.type !== "cool" && st.target < S.T;   // target below the plate at the start: by time only
-  R.text = ""; R.right = ""; R.textColor = COL.white;
+  R.i = i; R.ts = 0; R.settle = 0; R.holdT = 0; R.inHold = false;
+  R.from = S.sp;
+  /* A line beginning this far above its target waits for nothing: nothing heats the plate down. */
+  R.waits = st.type !== "cool" && !(plateC() > st.target + TOL + BY_TIME_OVER);
+  R.phase = "move"; R.text = ""; R.right = "";
 }
+
+/* Whole seconds of the planned time of the run that is left. */
 function planLeft() {
-  const Hh = S.heat, R = Hh.R, p = Hh.prog;
+  const R = S.heat.R, p = S.heat.prog;
   let done = 0;
   for (let k = 0; k < R.i; k++) done += p.steps[k].secs;
-  const st = p.steps[R.i];
-  if (st.type === "ramp") done += Math.min(R.ts, st.secs);
-  else if (st.type === "hold") done += Math.min(R.holdT, st.secs);
+  done += Math.min(R.ts, p.steps[R.i].secs);
   return Math.max(0, planTotal(p) - done);
 }
-// The planned time is over and the target is not taken: count down to giving up.
-function reaching(st, limit) {
-  const R = S.heat.R;
-  if (R.ts >= limit) return failRun("Step " + (R.i + 1) + " was too slow", "It stuck at " + Math.round(S.T) + "C", true);
-  R.text = "Reaching " + st.target + "C"; R.right = "stops " + mmss(limit - R.ts);
-  return false;
-}
+
 function stepRun(dt) {
   const Hh = S.heat, R = Hh.R, p = Hh.prog, st = p.steps[R.i];
+  const limit = st.secs + GIVE_UP + (st.type === "hold" ? SETTLE_HOLD : SETTLE_RAMP);
+  let adv = false;
+
   Hh.t += dt; R.ts += dt;
-  R.textColor = COL.white;
-  let adv = false, custom = false;
-  const dir = () => R.below || S.T > st.target + TOL ? "Cooling to " : "Warming to ";
-  if (st.type === "ramp") {
+  if (st.type === "fan" || st.type === "beep" || st.type === "light") {
+    if (st.type === "beep") beep();
+    adv = true;
+  } else if (st.type === "cool") {                /* K201: the heater off until the plate is down */
+    S.sp = 0;
+    R.phase = "wait";
+    R.text = "Cooling to " + st.target + "C";
+    if (plateC() <= st.target) adv = true;
+  } else if (st.type === "ramp") {
     if (R.ts < st.secs) {
-      S.sp = R.sp0 + (st.target - R.sp0) * R.ts / st.secs;
-      R.text = (st.target >= R.sp0 ? "Warming to " : "Cooling to ") + st.target + "C";
+      S.sp = R.from + (st.target - R.from) * R.ts / st.secs;
+      R.phase = "move";
+      R.text = (st.target >= R.from ? "Warming to " : "Cooling to ") + st.target + "C";
     } else {
       S.sp = st.target;
-      if (R.below) adv = true;                         // no wait, no limit
-      else if (Math.abs(S.T - st.target) <= TOL) {
-        R.settle += dt; R.text = "Settling, " + fmtD(SETTLE_RAMP - R.settle);
+      if (!R.waits) {
+        adv = true;
+      } else if (Math.abs(plateC() - st.target) <= TOL) {
+        R.settle += dt; R.phase = "settle";
+        R.text = "Settling, " + Math.ceil(SETTLE_RAMP - R.settle) + " s";
         if (R.settle >= SETTLE_RAMP) adv = true;
       } else {
-        R.settle = 0;
-        if (reaching(st, st.secs + GIVE_UP + SETTLE_RAMP)) return;
-        custom = true;
+        R.settle = 0; R.phase = "reach";
+        R.text = "Reaching " + st.target + "C";
+        R.right = "stops " + mmss(limit - R.ts);
+        if (R.ts >= limit) return tooSlow();
       }
     }
-  } else if (st.type === "hold") {
+  } else {                                        /* K107: jump to the target, then hold it */
     S.sp = st.target;
-    if (R.inHold || R.below) {
-      R.holdT += dt;
+    if (R.inHold || !R.waits) {
+      R.holdT += dt; R.phase = "hold";
+      R.text = "Holding, " + Math.ceil(st.secs - R.holdT) + " s";
       if (R.holdT >= st.secs) adv = true;
-      else R.text = (!R.inHold && S.T > st.target + TOL) ? "Cooling to " + st.target + "C" : "Holding, " + fmtD(st.secs - R.holdT);
-    } else if (Math.abs(S.T - st.target) <= TOL) {
-      R.settle += dt; R.text = "Settling, " + fmtD(SETTLE_HOLD - R.settle);
+    } else if (Math.abs(plateC() - st.target) <= TOL) {
+      R.settle += dt; R.phase = "settle";
+      R.text = "Settling, " + Math.ceil(SETTLE_HOLD - R.settle) + " s";
       if (R.settle >= SETTLE_HOLD) { R.inHold = true; R.holdT = 0; }
-      else if (R.ts >= st.secs + GIVE_UP + SETTLE_HOLD) { failRun("Step " + (R.i + 1) + " was too slow", "It stuck at " + Math.round(S.T) + "C", true); return; }
+      else if (R.ts >= limit) return tooSlow();
     } else {
       R.settle = 0;
-      if (R.ts >= st.secs) { if (reaching(st, st.secs + GIVE_UP + SETTLE_HOLD)) return; custom = true; }
-      else R.text = dir() + st.target + "C";
+      if (R.ts >= st.secs) {
+        R.phase = "reach";
+        R.text = "Reaching " + st.target + "C";
+        R.right = "stops " + mmss(limit - R.ts);
+        if (R.ts >= limit) return tooSlow();
+      } else {
+        R.phase = "move";
+        R.text = (st.target >= plateC() ? "Warming to " : "Cooling to ") + st.target + "C";
+      }
     }
-  } else {                                             // K201, no limit
-    S.sp = 0;
-    if (S.T <= st.target) adv = true;
-    else { R.text = "Cooling to " + st.target + "C"; R.right = ""; custom = true; }
   }
   if (adv) {
     if (R.i + 1 < p.steps.length) { enterStep(R.i + 1); stepRun(0); }
     else finishRun();
     return;
   }
-  if (!custom) R.right = fmtD(planLeft()) + " left";
+  /* The right side carries the rest of the planned time, except where it would lie. */
+  if (R.phase !== "reach") {
+    const left = planLeft();
+    R.right = R.phase === "wait" || left === 0 ? "" : span(left) + " left";
+  }
+}
+
+function tooSlow() {
+  const R = S.heat.R;
+  beep();
+  endRun({ title: "Step " + (R.i + 1) + " was too slow", tc: COL.red,
+           bottom: "It stuck at " + Math.round(plateC()) + "C", bc: COL.red, fault: true });
 }
 function finishRun() {
   const Hh = S.heat;
-  endRun({ title: progName(Hh.prog) + " is done", tc: COL.green, bottom: "Took " + fmtD(Hh.t, "round"), bc: COL.green });
+  endRun({ title: progName(Hh.prog).slice(0, BAR_CHARS - 8) + " is done", tc: COL.green,
+           bottom: "Took " + span(Hh.t), bc: COL.green });
 }
-function failRun(title, bottom, alarm) {
-  endRun({ title, tc: COL.red, bottom: bottom || ("Ran " + fmtD(S.heat.t, "round")), bc: alarm ? COL.red : COL.white, alarm: !!alarm });
-  return true;
+function stopByHand() {
+  if (!S.heat) return;
+  endRun({ title: "Stopped by hand", tc: COL.red, bottom: "Ran " + span(S.heat.t), bc: COL.red });
 }
 function endRun(e) {
-  const Hh = S.heat;
-  e.kind = Hh.kind; e.chart = Hh.chart; e.sel = S.sel;
-  S.lastFault = e.alarm ? e.title : null;
-  S.end = e; S.heat = null; S.sp = 0; S.screen = "end"; S.msg = null;
+  S.end = e;
+  S.heat = null;
+  S.sp = 0;
+  S.screen = "end";
+  S.notice = null;
+  S.lastFault = e.fault ? e.title : null;
 }
-function stopHand() { if (S.heat) failRun("Stopped by hand", null, false); }
 
-/* ---------- physics ---------- */
+/* The protections of docs/UI.md 5: they stop the run and leave their own screen. */
+const TRIPS = {
+  plate:   ["Lost the plate", "Check it is seated"],
+  tipped:  ["Tipped over", "Put it flat and try again"],
+  hot:     ["Too hot inside", "Let it cool down"],
+  power:   ["Power dropped", "Check the power supply"],
+  tilt:    ["Tilt sensor went quiet", null],
+  removed: ["The plate was removed", null],
+  changed: ["The plate was changed", null],
+};
+function trip(k) {
+  if (!S.heat) return;
+  if (k === "slow") { if (S.heat.kind === "prog") tooSlow(); return; }
+  if ((k === "tipped" || k === "tilt") && SET[SET_TILT] === 0) return;   /* the sensor is switched off */
+  if (!TRIPS[k]) return;
+  beep();
+  endRun({ title: TRIPS[k][0], tc: COL.red,
+           bottom: TRIPS[k][1] || ("Ran " + span(S.heat.t)), bc: COL.red, fault: true });
+}
+
+/* ---------- starting ---------- */
+function startRun() {
+  const prog = S.screen === "manual" ? null
+             : S.screen === "steps" ? selProg()
+             : S.sel === 0 ? null : selProg();
+  S.notice = null; S.lastFault = null;
+  if (startBlock() || (prog && programBlock(prog))) return;
+  /* The two refusals found only in the moment of the start; the screen stays as it was. */
+  if (!H.contact) { S.notice = "No plate contact"; return; }
+  if (SET[SET_TILT] !== 0 && !H.tilt) { S.notice = "Tilt sensor is dead"; return; }
+  if (!prog) {
+    S.heat = { kind: "manual", t: 0 };
+    S.sp = S.hold;
+    chartStartManual(plateC(), S.hold);
+    S.screen = "manual";
+  } else {
+    S.heat = { kind: "prog", t: 0, prog, R: { i: -1 } };
+    S.sp = plateC();
+    chartStartProfile(prog, plateC());
+    S.screen = "run";
+    S.stepsView = 0; S.followed = -1;
+    enterStep(0);
+    stepRun(0);
+  }
+  chartSample(plateC(), 0);
+}
+
+/* ---------- the plate itself ---------- */
 function phys(dt) {
   const Hh = S.heat;
   if (Hh) {
     if (Hh.kind === "prog") stepRun(dt);
-    else { Hh.t += dt; S.sp = S.spPlate; }
+    else { Hh.t += dt; S.sp = S.hold; }
   }
   const on = S.heat && S.sp > 0;
   const loss = 0.0015 * (S.T - AMBIENT);
-  const net = H.maxRate * (1 - (S.T - AMBIENT) / 600);       // plate slows a little as it gets hot
+  const net = H.maxRate * (1 - (S.T - AMBIENT) / 600);      /* the plate slows a little as it gets hot */
   let p = 0;
-  if (on) p = clamp(0.6 * (S.sp - S.T) + loss, 0, net + loss);
+  if (on) p = clamp(H.gain * (S.sp - plateC()) + loss, 0, net + loss);
   S.T += (p - loss) * dt;
   if (S.T < AMBIENT) S.T = AMBIENT;
-  sample();
+  if (S.heat) {
+    if (S.heat.kind === "manual") chartManualSet(S.hold);
+    chartSample(plateC(), S.heat.t);
+  }
 }
 function advance(sec) {
   while (sec > 1e-9) { const h = Math.min(0.1, sec); phys(h); sec -= h; }
 }
 
-/* ---------- navigation / buttons (docs/UI.md section 6) ---------- */
-function go(screen) { S.screen = screen; S.msg = null; S.view = 0; }
-function adj(d) {
-  const k = S.plate === "iron" ? "spIron" : "spPlate";
-  S[k] = clamp(S[k] + d, 50, 350);
-  S.msg = null;
+/* The plate's buzzer, which the settings can mute. */
+let audio = null;
+function beep() {
+  if (SET[SET_BEEP] === 0) return;
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audio.createOscillator(), gain = audio.createGain();
+    osc.type = "square"; osc.frequency.value = 2700; gain.gain.value = 0.04;
+    osc.connect(gain).connect(audio.destination);
+    osc.start(); osc.stop(audio.currentTime + 0.08);
+  } catch (e) { /* a page without sound: the glass is what this prototype is about */ }
 }
-function listMove(d) {
-  S.sel = clamp(S.sel + d, 0, nRows() - 1);
-  if (S.sel < S.view) S.view = S.sel;
-  if (S.sel > S.view + 3) S.view = S.sel - 3;
-  S.msg = null;
+
+/* ===========================================================================
+ * Navigation: the three rules of docs/UI.md 6. A tap moves, the left hold
+ * opens the selected row and goes back, the right hold does what the row is
+ * for (press() in fw/app/main.c).
+ * ======================================================================== */
+function go(to) {
+  if (to !== S.screen) S.notice = null;
+  S.screen = to;
+  if (to === "steps") { S.stepsView = 0; S.followed = -1; }
 }
-function viewMove(d, n) { S.view = clamp(S.view + d, 0, Math.max(0, n - 4)); }
+/* The page of a list follows its selection. */
+function pageOf(view, at, n) {
+  const last = n > ROWS_SEEN ? n - ROWS_SEEN : 0;
+  if (view > last) view = last;
+  if (at < view) return at;
+  if (at >= view + ROWS_SEEN) return at - (ROWS_SEEN - 1);
+  return view;
+}
+/* A list is a ring: off the last row a tap lands on the first. */
+function moveSel(selKey, viewKey, count, step) {
+  const at = S[selKey] + step;
+  S[selKey] = at < 0 ? count - 1 : at >= count ? 0 : at;
+  S[viewKey] = pageOf(S[viewKey], S[selKey], count);
+}
+function scrollSteps(step) {
+  const p = runProg();
+  const n = p ? p.steps.length : 0;
+  S.stepsView = clamp(S.stepsView + step, 0, Math.max(0, n - ROWS_SEEN));
+}
+function setHold(step) {
+  S.hold = clamp(S.hold + step, SET_MIN, Math.min(SET_MAX, maxC()));
+  if (S.heat && S.heat.kind === "manual") chartManualSet(S.hold);
+}
+function settingsChange(dir) {
+  const s = SETTINGS[S.setSel];
+  SET[S.setSel] = clamp(SET[S.setSel] + dir * s.step, s.min, s.max);
+  applySetting(S.setSel);
+}
+/*
+ * Only the backlight needs a push; the rest is read where it is used. The page has no backlight to
+ * drive, so it dims the canvas instead: level 9 is the glass as it is, and the levels under it are
+ * darker by as much as a monitor can show without the screen becoming grey mush.
+ */
+function applySetting(i) {
+  if (i === SET_BACKLIGHT) cv.style.filter = "brightness(" + (0.55 + 0.05 * SET[SET_BACKLIGHT]) + ")";
+}
+/* Opening the selected row of the list. */
 function openRow() {
   if (S.sel === 0) go("manual");
+  else if (selSettings()) go("settings");
   else if (!selProg().bad) go("steps");
 }
-const NONE = null;
-const act = (label, fn) => ({ label, fn });
 
+const NONE = null;
+const act = (icon, fn) => ({ icon, fn });
+
+/* What the four presses do on the screen that is open; labels() in fw/app/screen.c. */
 function buttons() {
-  const heating = S.heat && S.heat.kind === "manual";
+  const running = !!S.heat;
   const prog = selProg();
-  const startA = (p) => noStart(p) ? NONE : act("start", () => attemptStart(p));
+  const start = canStart() ? act("start", startRun) : NONE;
   switch (S.screen) {
+    case "list":
+      return {
+        L: { tap: act("up", () => moveSel("sel", "view", nRows(), -1)),
+             hold: selSettings() ? NONE                     /* the settings open from the right instead */
+                 : S.sel === 0 ? act("set", openRow)
+                 : prog.bad ? NONE : act("steps", openRow) },
+        R: { tap: act("down", () => moveSel("sel", "view", nRows(), 1)),
+             hold: selSettings() ? act("gear", openRow) : start } };
+    case "settings":
+      if (S.editing) {
+        return {
+          L: { tap: act("colder", () => settingsChange(-1)),
+               hold: act("back", () => { SET[S.setSel] = S.setWas; applySetting(S.setSel); S.editing = false; }) },
+          R: { tap: act("hotter", () => settingsChange(1)),
+               hold: act("done", () => { S.editing = false; }) } };
+      }
+      return {
+        L: { tap: act("up", () => moveSel("setSel", "setView", SETTINGS_ROWS, -1)),
+             hold: act("back", () => go("list")) },
+        R: { tap: act("down", () => moveSel("setSel", "setView", SETTINGS_ROWS, 1)),
+             hold: S.setSel === DISK_ROW ? act("start", () => go("disk"))
+                 : act("edit", () => { S.setWas = SET[S.setSel]; S.editing = true; }) } };
+    case "disk":
+      /* The volume belongs to the computer: there is nothing here but the way out. */
+      return { L: { tap: NONE, hold: act("back", () => go("settings")) }, R: { tap: NONE, hold: NONE } };
     case "manual":
       return {
-        L: { tap: act("colder", () => adj(-5)), hold: heating ? NONE : act("back", () => { S.sel = 0; S.view = 0; go("list"); }) },
-        R: { tap: act("hotter", () => adj(5)), hold: heating ? act("stop", stopHand) : startA(null) } };
-    case "list": {
-      const many = nRows() > 1;
-      return {
-        L: { tap: many ? act("up", () => listMove(-1)) : NONE,
-             /* The label names what opens: the setpoint of manual heating, the steps of a program. */
-             hold: prog && prog.bad ? NONE : act(prog ? "steps" : "set", openRow) },
-        R: { tap: many ? act("down", () => listMove(1)) : NONE, hold: startA(prog) } };
-    }
+        L: { tap: act("colder", () => setHold(-SET_STEP)),
+             hold: running ? NONE : act("back", () => go("list")) },
+        R: { tap: act("hotter", () => setHold(SET_STEP)),
+             hold: running ? act("stop", stopByHand) : start } };
     case "steps":
       return {
-        L: { tap: act("up", () => viewMove(-1, selProg().steps.length)), hold: act("back", () => { go("list"); S.view = Math.max(0, Math.min(S.sel, nRows() - 4)); }) },
-        R: { tap: act("down", () => viewMove(1, selProg().steps.length)), hold: startA(selProg()) } };
+        L: { tap: act("up", () => scrollSteps(-1)),
+             hold: act("back", () => go(running ? "run" : "list")) },
+        R: { tap: act("down", () => scrollSteps(1)),
+             hold: running ? act("stop", stopByHand) : start } };
     case "run":
-      return { L: { tap: act("steps", () => { go("runsteps"); S.view = clamp(S.heat.R.i, 0, Math.max(0, S.heat.prog.steps.length - 4)); }), hold: NONE },
-               R: { tap: NONE, hold: act("stop", stopHand) } };
-    case "runsteps":
       return {
-        L: { tap: act("up", () => viewMove(-1, S.heat.prog.steps.length)), hold: act("back", () => go("run")) },
-        R: { tap: act("down", () => viewMove(1, S.heat.prog.steps.length)), hold: act("stop", stopHand) } };
+        L: { tap: NONE, hold: act("steps", () => go("steps")) },
+        R: { tap: NONE, hold: act("stop", stopByHand) } };
     case "end": {
-      const back = act("back", () => {
-        S.sel = S.end.kind === "prog" ? S.end.sel : 0; S.end = null; go("list");
-        S.view = clamp(S.sel, 0, Math.max(0, nRows() - 4));
-      });
-      return { L: { tap: back, hold: NONE }, R: { tap: back, hold: NONE } };
+      const back = act("back", () => { S.end = null; go("list"); });
+      return { L: { tap: back, hold: back }, R: { tap: back, hold: NONE } };
     }
   }
 }
@@ -358,76 +817,116 @@ function press(side, kind) {
   paint();
 }
 
-/* ---------- screen composition ---------- */
-function plateName() { return S.plate === "plate" ? "BS50_1" : S.plate === "iron" ? "SA115" : ""; }
-const showT = () => S.plate === "plate";
+/* ===========================================================================
+ * Composing the screen: the structure screen.c is handed (build_screen() in
+ * fw/app/main.c).
+ * ======================================================================== */
+const runProg = () => S.heat && S.heat.kind === "prog" ? S.heat.prog : selProg();
 
-function stepRows(p) {
-  let prev = -Infinity;
-  return p.steps.map(s => {
-    let t;
-    if (s.type === "ramp") t = (s.target >= prev ? "up to " : "cool ") + s.target + "C " + mmss(s.secs);
-    else if (s.type === "hold") t = "hold " + s.target + "C " + mmss(s.secs);
-    else t = "cool to " + s.target + "C";
-    prev = s.target;
-    return { text: t };
-  });
-}
 function listRows() {
-  return [{ text: "Manual heating" }].concat(DISK.map(p => ({ text: progName(p), bad: !!p.bad })));
+  return [{ text: "Manual heating" }]
+    .concat(DISK.map(p => ({ text: progName(p), bad: !!p.bad })))
+    .concat([{ text: "Settings" }]);
 }
-function listMsg(prog) {
-  const r = noStart(prog);
-  if (r) return [r, "", prog && prog.bad ? COL.red : COL.white];
-  if (S.msg) return [S.msg.t, "", S.msg.c];
-  if (!prog) return [DISK.length ? "Heats to " + S.spPlate + "C, set by hand" : "Copy a .gcode file by USB", "", COL.white];
-  return [summary(prog), "", COL.white];
+function settingsRows() {
+  return SETTINGS.map((s, i) => ({ text: s.name + ": " + s.show(SET[i]) })).concat([{ text: "USB disk" }]);
+}
+/* The message bar of a program standing: a refusal, what stops a start, or the summary. */
+function programMessage(f, prog) {
+  const problem = programBlock(prog);
+  if (S.notice) { f.msg = [S.notice, "", COL.red]; return; }
+  const block = startBlock();
+  if (block) f.msg = [block, "", COL.white];
+  else if (problem) f.msg = [problem, "", COL.white];
+  else f.msg = [summary(prog), "", COL.white];
+}
+/* The row of the running step, the page following it. */
+function runningRow() {
+  const row = S.heat.R.i;
+  if (row !== S.followed) {
+    S.followed = row;
+    S.stepsView = pageOf(S.stepsView, row, S.heat.prog.steps.length);
+  }
+  return row;
 }
 
 function compose() {
-  const f = { title: ["", "", COL.yellow], msg: ["", "", COL.white] };
+  const f = { title: ["", "", COL.yellow], msg: ["", "", COL.white], big: undefined };
+  const running = !!S.heat;
   const prog = selProg();
+  const block = startBlock();
   switch (S.screen) {
-    case "manual": {
-      f.title = ["Manual heating", plateName(), COL.yellow];
-      f.big = showT() ? S.T : null;
-      if (S.heat) {
-        const sp = S.spPlate, d = S.T - sp;
-        let l = "Heating to " + sp + "C", c = COL.white;
-        if (Math.abs(d) <= TOL) { l = "At temperature"; c = COL.green; } else if (d > 0) l = "Cooling to " + sp + "C";
-        f.msg = [l, "for " + fmtD(S.heat.t, "floor"), c];
-        f.chart = S.heat.chart;
+    case "list": {
+      f.title = [prog ? progFull(prog) : selSettings() ? "Settings" : "Manual heating", "", COL.yellow];
+      f.rows = listRows(); f.n = f.rows.length; f.sel = S.sel;
+      S.view = pageOf(S.view, S.sel, f.n);
+      f.view = S.view;
+      if (selSettings()) f.msg = ["", "", COL.white];      /* the settings row has nothing to say */
+      else if (prog) programMessage(f, prog);
+      else if (S.notice) f.msg = [S.notice, "", COL.red];
+      else if (block) f.msg = [block, "", COL.white];
+      else if (DISK.length === 0) f.msg = ["USB disk is in settings", "", COL.white];
+      else f.msg = ["Heats to " + S.hold + "C, set by hand", "", COL.white];
+      break;
+    }
+    case "manual":
+      f.title = ["Manual heating", nowModule().title, COL.yellow];
+      f.big = plateKnown() ? plateC() : null;
+      if (running) {
+        f.chart = true;
+        const d = plateC() - S.hold;
+        if (d > MANUAL_TOL) f.msg = ["Cooling to " + S.hold + "C", "", COL.white];
+        else if (d < -MANUAL_TOL) f.msg = ["Heating to " + S.hold + "C", "", COL.white];
+        else f.msg = ["At temperature", "", COL.green];
+        /* No limit of time in this mode, so the right side counts up, not down. */
+        f.msg[1] = "for " + span(S.heat.t);
       } else {
-        f.line2 = "set to " + (S.plate === "iron" ? S.spIron : S.spPlate) + "C";
-        if (noStart(null)) f.msg = [noStart(null), "", COL.white];
-        else if (S.msg) f.msg = [S.msg.t, "", S.msg.c];
-        else if (S.lastFault) f.msg = [S.lastFault, "", COL.red];
+        f.line2 = "set to " + S.hold + "C";
+        if (S.notice || S.lastFault) f.msg = [S.notice || S.lastFault, "", COL.red];
+        else if (block) f.msg = [block, "", COL.white];
         else f.msg = ["Ready to heat", "", COL.white];
       }
       break;
+    case "settings":
+      f.title = ["Settings", "", COL.yellow];
+      f.rows = settingsRows(); f.n = f.rows.length; f.sel = S.setSel;
+      S.setView = pageOf(S.setView, S.setSel, f.n);
+      f.view = S.setView;
+      if (S.editing) f.msg = ["Right keeps, left undoes", "", COL.white];
+      break;
+    case "disk":
+      f.title = ["USB disk", "", COL.yellow];
+      f.usb = true;
+      f.msg = ["The computer has the disk", "", COL.white];
+      break;
+    case "steps": {
+      const p = runProg();
+      f.rows = stepRows(p); f.n = f.rows.length; f.sel = -1;
+      if (running) {
+        f.sel = runningRow();
+        f.title = [progName(p), (f.sel + 1) + "/" + f.n, COL.yellow];
+        f.msg = [S.heat.R.text, S.heat.R.right, COL.white];
+      } else {
+        f.title = [progFull(p), "", COL.yellow];
+        programMessage(f, p);
+      }
+      S.stepsView = pageOf(S.stepsView, S.stepsView, f.n);
+      f.view = S.stepsView;
+      break;
     }
-    case "list":
-      f.title = [prog ? progFull(prog) : "Manual heating", "", COL.yellow];
-      f.rows = listRows(); f.n = f.rows.length; f.view = S.view; f.sel = S.sel;
-      f.msg = listMsg(prog);
-      break;
-    case "steps":
-      f.title = [progFull(prog), "", COL.yellow];
-      f.rows = stepRows(prog); f.n = prog.steps.length; f.view = S.view; f.sel = -1;
-      f.msg = listMsg(prog);
-      break;
-    case "run": case "runsteps": {
-      const Hh = S.heat, R = Hh.R, p = Hh.prog;
-      f.title = [progName(p), "step " + (R.i + 1) + " of " + p.steps.length, COL.yellow];
-      if (S.screen === "run") { f.big = showT() ? S.T : null; f.chart = Hh.chart; }
-      else { f.rows = stepRows(p); f.n = p.steps.length; f.view = S.view; f.sel = R.i; }
-      f.msg = [R.text, R.right, R.textColor];
+    case "run": {
+      const p = S.heat.prog;
+      f.title = [progName(p), (runningRow() + 1) + "/" + p.steps.length, COL.yellow];
+      f.big = plateKnown() ? plateC() : null;
+      f.chart = true;
+      f.msg = [S.heat.R.text, S.heat.R.right, COL.white];
       break;
     }
     case "end": {
       const e = S.end;
       f.title = [e.title, "", e.tc];
-      f.big = showT() ? S.T : null; f.chart = e.chart;
+      f.big = plateKnown() ? plateC() : null;
+      f.chart = true;
       f.msg = [e.bottom, "", e.bc];
       break;
     }
@@ -435,105 +934,156 @@ function compose() {
   return f;
 }
 
-/* ---------- painting: a 160 x 80 pixel screen on a 640 x 320 canvas ---------- */
+/* ===========================================================================
+ * Painting: the 160 x 80 screen on a 640 x 320 canvas (fw/app/screen.c).
+ * ======================================================================== */
 const cv = document.getElementById("lcd"), g = cv.getContext("2d");
 const FONT = '10px ui-monospace, Menlo, Consolas, "Courier New", monospace';
-const BIGFONT = '700 26px ui-monospace, Menlo, Consolas, "Courier New", monospace';
+const BIGFONT = '700 28px ui-monospace, Menlo, Consolas, "Courier New", monospace';
 
 function rect(x, y, w, h, c) { g.fillStyle = c; g.fillRect(x, y, w, h); }
-// Horizontal text, 6 x 12 per character, clipped to w pixels.
+
+/* Text, 6 x 12 a character, cut at w pixels. */
 function text(x, y, w, s, c) {
   g.fillStyle = c; g.font = FONT; g.textAlign = "center"; g.textBaseline = "middle";
-  [...String(s)].slice(0, Math.floor(w / 6)).forEach((ch, i) => { if (ch !== " ") g.fillText(ch, x + i * 6 + 3, y + 6.5); });
+  [...String(s)].slice(0, Math.floor(w / TEXT_W)).forEach((ch, i) => {
+    if (ch !== " ") g.fillText(ch, x + i * TEXT_W + 3, y + 6.5);
+  });
 }
-// Text turned 90 degrees clockwise: reads top to bottom, letter tops point right; the column is 12 wide.
-function textRot(x, y, h, s, c) {
-  g.save(); g.translate(x + 12, y); g.rotate(Math.PI / 2);
-  g.fillStyle = c; g.font = FONT; g.textAlign = "center"; g.textBaseline = "middle";
-  [...String(s)].slice(0, Math.floor(h / 6)).forEach((ch, i) => { g.fillText(ch, i * 6 + 3, 6.5); });
-  g.restore();
-}
-// Big digit, 16 x 32.
+/* A big digit, 16 x 32 of cell with the ink in the middle of it. */
 function big(x, y, ch, c) {
-  g.save(); g.translate(x + 8, y + 16); g.scale(1, 1.3);
   g.fillStyle = c; g.font = BIGFONT; g.textAlign = "center"; g.textBaseline = "middle";
-  g.fillText(ch, 0, 1); g.restore();
+  g.fillText(ch, x + BIG_ADV / 2, y + 15);
 }
-function lr(y, left, right, c) {                  // 26 columns, the right part is right-aligned
-  right = right || "";
-  const room = 26 - right.length - (right ? 1 : 0);
-  text(2, y, 156, left.slice(0, Math.max(0, room)), c);
-  if (right) text(2 + (26 - right.length) * 6, y, right.length * 6, right, c);
+/* One bar of 26 characters: the left text cut where the right one begins, the right against the edge. */
+function bar(y, left, right, color) {
+  right = String(right || "").slice(0, BAR_CHARS);
+  let room = BAR_CHARS - right.length;
+  if (right.length !== 0 && room !== 0) room--;
+  const line = new Array(BAR_CHARS).fill(" ");
+  [...String(left || "").slice(0, room)].forEach((ch, i) => { line[i] = ch; });
+  [...right].forEach((ch, i) => { line[BAR_CHARS - right.length + i] = ch; });
+  text(2, y, BAR_CHARS * TEXT_W, line.join(""), color);
 }
-// One column of a button: icon (thin bar = tap, long block = hold) above the word turned 90 degrees.
-function btnCol(x, kind, a) {
-  if (!a) return;
-  if (kind === "tap") rect(x + 2, 12 + 4, 8, 4, COL.grey); else rect(x + 2, 12, 8, 12, COL.grey);
-  textRot(x, 12 + 12 + 2, 42, a.label, COL.white);
+/* A picture of '#' rows, a pixel a character. */
+function bits(x, y, art, c) {
+  bitmap(art).forEach((row, r) => {
+    [...row].forEach((ch, i) => { if (ch === "#") rect(x + i, y + r, 1, 1, c); });
+  });
 }
-function yOf(ch, v) { return clamp(66 - Math.round((v - ch.lo) / (ch.hi - ch.lo) * 20), 46, 66); }
+/* One button column: the icon of the tap above, the icon of the hold under it, each with its mark. */
+function buttonColumn(x, tap, hold) {
+  if (tap) { bits(x, TAP_Y, ICONS[tap.icon], COL.white); bits(x, TAP_Y + ICON_BOX + 1, MARKS.tap, COL.grey); }
+  if (hold) { bits(x, HOLD_Y, ICONS[hold.icon], COL.white); bits(x, HOLD_Y + ICON_BOX + 1, MARKS.hold, COL.grey); }
+}
+
+/* The pixel row of a temperature on the chart: past either end it sits on the edge row. */
+function chartRow(v) {
+  const sp = CH.hi - CH.lo;
+  if (sp <= 0 || v >= CH.hi) return CHART_Y;
+  if (v <= CH.lo) return CHART_Y + CHART_H - 1;
+  return CHART_Y + CHART_H - 1 - Math.floor(((v - CH.lo) * (CHART_H - 1) + sp / 2) / sp);
+}
 function vline(x, y0, y1, c, dotted) {
-  for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); y++) if (!dotted || (x + y) % 2 === 0) rect(x, y, 1, 1, c);
-}
-function drawChart(ch) {
-  rect(32, 67, 96, 1, COL.grey);                        // time axis
-  const win = ch.kind === "manual" ? Math.max(0, ch.fact.length - COLS) : 0;
-  const planY = c => {
-    if (ch.kind === "manual") return yOf(ch, ch.sp);
-    return ch.plan[c] === null ? null : yOf(ch, ch.plan[c]);
-  };
-  for (let c = 0; c < COLS; c++) {                      // plan: dotted, light blue, whole width
-    const y = planY(c); if (y === null) continue;
-    const yn = c + 1 < COLS ? planY(c + 1) : null;
-    vline(32 + c, y, yn === null ? y : yn, COL.cyan, true);
+  for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); y++) {
+    if (!dotted || (x + y) % 2 === 0) rect(x, y, 1, 1, c);
   }
-  let prev = null;                                      // fact: solid white over the plan
-  for (let c = 0; c < COLS; c++) {
-    const v = ch.fact[win + c]; if (v === undefined) break;
-    const y = yOf(ch, v);
-    if (prev === null) rect(32 + c, y, 1, 1, COL.white); else vline(32 + c, prev, y, COL.white, false);
+}
+function drawChart() {
+  for (let i = 0; i < COLS; i++) {                     /* the plan: dotted, light blue, right across */
+    if (CH.plan[i] === PLAN_NONE) continue;
+    const y = chartRow(CH.plan[i]);
+    const next = i + 1 < COLS && CH.plan[i + 1] !== PLAN_NONE ? chartRow(CH.plan[i + 1]) : y;
+    vline(FIELD_X + i, y, next, COL.cyan, true);
+  }
+  let prev = 0;                                        /* the measured line: solid white over the plan */
+  const n = Math.min(CH.n, COLS);
+  for (let i = 0; i < n; i++) {
+    const at = (CH.head + COLS - n + i) % COLS;
+    const y = chartRow(CH.fact[at]);
+    if (i === 0) rect(FIELD_X, y, 1, 1, COL.white); else vline(FIELD_X + i, prev, y, COL.white, false);
     prev = y;
   }
+  rect(FIELD_X, CHART_AXIS_Y, COLS, 1, COL.grey);      /* the time axis */
+}
+
+/*
+ * The USB trident of the disk mode (docs/screens/disk.png), drawn in the 96 x 31 box the firmware
+ * gives it: the round foot at the left, the arrow at the right, the square prong above the trunk and
+ * the round one below it. Every number is a pixel of that box, so moving one moves the picture.
+ */
+const USB_W = 96, USB_H = 31;
+function drawUsb() {
+  const x0 = FIELD_X + (FIELD_W - USB_W) / 2, y0 = ZONE_Y + (ZONE_H - USB_H) / 2;
+  const px = x => x0 + x, py = y => y0 + y;
+  g.fillStyle = COL.white; g.strokeStyle = COL.white;
+  g.lineWidth = 5; g.lineCap = "butt"; g.lineJoin = "miter";
+  const line = pts => {                                /* a polyline of the box's own coordinates */
+    g.beginPath();
+    pts.forEach(([x, y], i) => (i === 0 ? g.moveTo(px(x), py(y)) : g.lineTo(px(x), py(y))));
+    g.stroke();
+  };
+  const disc = (x, y, r) => { g.beginPath(); g.arc(px(x), py(y), r, 0, 2 * Math.PI); g.fill(); };
+
+  line([[6, 15], [82, 15]]);                           /* the trunk, foot to arrow */
+  line([[29, 15], [39, 5], [62, 5]]);                  /* up to the square prong */
+  line([[46, 15], [56, 25], [69, 25]]);                /* down to the round one */
+  disc(6, 15, 6.5);                                    /* the foot */
+  disc(69, 25, 5.5);                                   /* the round prong */
+  g.fillRect(px(52), py(0), 11, 11);                   /* the square prong */
+  g.beginPath();                                       /* the arrow */
+  g.moveTo(px(82), py(6.5)); g.lineTo(px(96), py(15)); g.lineTo(px(82), py(23.5));
+  g.closePath(); g.fill();
 }
 
 function paint() {
   const f = compose(), b = buttons();
   g.setTransform(4, 0, 0, 4, 0, 0);
   rect(0, 0, 160, 80, COL.black);
-  lr(0, f.title[0], f.title[1], f.title[2]);
-  // the two label columns on each edge: short press outermost, long press inside
-  btnCol(2, "tap", b.L.tap); btnCol(16, "hold", b.L.hold);
-  btnCol(132, "hold", b.R.hold); btnCol(146, "tap", b.R.tap);
-  rect(29, 12, 2, 56, COL.grey); rect(129, 12, 2, 56, COL.grey);
-  // content, x 32..127
-  if (f.big !== undefined) {
-    const digits = f.big === null ? "--" : String(Math.round(f.big));
-    const withC = f.big !== null;
-    const w = digits.length * 16 + (withC ? 6 : 0);
-    const x0 = 32 + Math.floor((96 - w) / 2);
-    const c = f.big !== null && f.big > 50 ? COL.red : COL.white;
-    [...digits].forEach((d, i) => big(x0 + i * 16, 12, d, c));
-    if (withC) text(x0 + digits.length * 16, 16, 6, "C", c);
-  }
-  if (f.line2) { const w = f.line2.length * 6; text(32 + Math.floor((96 - w) / 2), 48, w, f.line2, COL.cyan); }
-  if (f.chart) drawChart(f.chart);
+  bar(TITLE_Y, f.title[0], f.title[1], f.title[2]);
+  buttonColumn(COL_L, b.L.tap, b.L.hold);
+  buttonColumn(COL_R, b.R.tap, b.R.hold);
+  rect(SEP_L, ZONE_Y, SEP_W, ZONE_H, COL.grey);
+  rect(SEP_R, ZONE_Y, SEP_W, ZONE_H, COL.grey);
   if (f.rows) {
-    for (let r = 0; r < 4; r++) {
-      const row = f.rows[f.view + r]; if (!row) continue;
-      const y = 12 + 12 * r, isSel = (f.view + r) === f.sel;
-      if (isSel) rect(32, y, 94, 12, row.bad ? COL.red : COL.white);
-      text(32, y, 94, row.text, isSel ? COL.black : (row.bad ? COL.red : COL.white));
+    for (let r = 0; r < ROWS_SEEN; r++) {
+      const row = f.rows[f.view + r];
+      if (!row) continue;
+      const y = ZONE_Y + r * ROW_H, sel = (f.view + r) === f.sel;
+      if (sel) rect(FIELD_X, y, ROW_W, ROW_H, row.bad ? COL.red : COL.white);
+      text(FIELD_X, y, ROW_W, row.text, sel ? COL.black : row.bad ? COL.red : COL.white);
     }
-    if (f.n > 4) {
-      rect(126, 12, 2, 48, COL.grey);
-      const th = Math.max(4, Math.round(48 * 4 / f.n));
-      rect(126, 12 + Math.round((48 - th) * f.view / (f.n - 4)), 2, th, COL.white);
+    if (f.n > ROWS_SEEN) {
+      rect(SCROLL_X, ZONE_Y, SCROLL_W, SCROLL_H, COL.grey);
+      const thumb = Math.round(SCROLL_H * ROWS_SEEN / f.n);
+      const at = Math.round((SCROLL_H - thumb) * f.view / (f.n - ROWS_SEEN));
+      rect(SCROLL_X, ZONE_Y + at, SCROLL_W, thumb, COL.white);
     }
+  } else if (f.usb) {
+    drawUsb();
+  } else {
+    if (f.big !== undefined) {
+      const digits = f.big === null ? "--" : String(Math.round(f.big));
+      const known = f.big !== null;
+      const w = Math.min(FIELD_W, digits.length * BIG_ADV + (known ? TEXT_W : 0));
+      const x = FIELD_X + Math.floor((FIELD_W - w) / 2);
+      const c = known && f.big > HOT_C ? COL.red : COL.white;
+      [...digits].forEach((d, i) => big(x + i * BIG_ADV, BIG_Y, d, c));
+      if (known) text(x + digits.length * BIG_ADV, UNIT_Y, TEXT_W, "C", c);
+    }
+    if (f.line2) {
+      const w = f.line2.length * TEXT_W;
+      text(FIELD_X + Math.floor((FIELD_W - w) / 2), LINE2_Y, w, f.line2, COL.cyan);
+    }
+    if (f.chart) drawChart();
   }
-  lr(68, f.msg[0], f.msg[1], f.msg[2]);
+  bar(MSG_Y, f.msg[0], f.msg[1], f.msg[2]);
 }
 
-/* ---------- physical buttons: tap, hold, 80 ms debounce ---------- */
+/* ===========================================================================
+ * The two buttons of the plate: a press under TAP_MIN_MS is noise, one past
+ * HOLD_MS fires as a hold while the finger is still down.
+ * ======================================================================== */
 function bindButton(el, side) {
   let down = false, fired = false, t0 = 0, timer = 0, raf = 0;
   const fill = el.querySelector(".fill");
@@ -541,19 +1091,22 @@ function bindButton(el, side) {
     fill.style.height = (fired ? 100 : clamp((performance.now() - t0) / HOLD_MS, 0, 1) * 100) + "%";
     if (down && !fired) raf = requestAnimationFrame(anim);
   };
-  const release = (cancel) => {
+  const release = cancel => {
     if (!down) return;
     down = false; clearTimeout(timer); cancelAnimationFrame(raf);
     const dt = performance.now() - t0;
     el.classList.remove("down", "fired"); fill.style.height = "0";
-    if (!fired && !cancel && dt >= TAP_MIN_MS) press(side, "tap");   // under 80 ms is ignored
+    if (!fired && !cancel && dt >= TAP_MIN_MS) press(side, "tap");
   };
   el.addEventListener("pointerdown", e => {
     if (down) return;
     el.setPointerCapture(e.pointerId);
     down = true; fired = false; t0 = performance.now();
     el.classList.add("down");
-    timer = setTimeout(() => { fired = true; el.classList.add("fired"); fill.style.height = "100%"; press(side, "hold"); }, HOLD_MS);
+    timer = setTimeout(() => {
+      fired = true; el.classList.add("fired"); fill.style.height = "100%";
+      press(side, "hold");
+    }, HOLD_MS);
     raf = requestAnimationFrame(anim);
   });
   el.addEventListener("pointerup", () => release(false));
@@ -562,49 +1115,80 @@ function bindButton(el, side) {
 bindButton(document.getElementById("bl"), "L");
 bindButton(document.getElementById("br"), "R");
 
-/* ---------- switches and the clock ---------- */
-document.querySelectorAll('input[name="speed"]').forEach(i => i.addEventListener("change", () => { S.speed = +i.value; }));
-document.querySelectorAll('input[name="power"]').forEach(i => i.addEventListener("change", () => {
-  S.power = i.value; S.msg = null;
-  if (S.power === "usb" && S.heat) trip("power");
-  paint();
-}));
-document.querySelectorAll('input[name="plate"]').forEach(i => i.addEventListener("change", () => {
-  S.plate = i.value;
-  if (S.heat && S.plate !== "plate") trip(S.plate === "none" ? "removed" : "changed");
-  S.msg = null; paint();
-}));
+/* ---------- the switches of the page ---------- */
+document.querySelectorAll('input[name="speed"]').forEach(i =>
+  i.addEventListener("change", () => { S.speed = +i.value; }));
+document.querySelectorAll('input[name="power"]').forEach(i =>
+  i.addEventListener("change", () => { setPower(i.value); paint(); }));
+document.querySelectorAll('input[name="module"]').forEach(i =>
+  i.addEventListener("change", () => { setModule(i.value); paint(); }));
 
-// Protections of the stock firmware; no switch on the page raises most of them, window.sim.trip(name) does.
-const TRIPS = {
-  plate:   ["Lost the plate", "Check it is seated"],
-  tipped:  ["Tipped over", "Put it flat and try again"],
-  hot:     ["Too hot inside", "Let it cool down"],
-  power:   ["Power dropped", "Check the power supply"],
-  tilt:    ["Tilt sensor went quiet", null],
-  removed: ["The plate was removed", null],
-  changed: ["The plate was changed", null]
-};
-function trip(k) {
-  if (!S.heat) return;
-  if (k === "slow") {
-    if (S.heat.kind === "prog") failRun("Step " + (S.heat.R.i + 1) + " was too slow", "It stuck at " + Math.round(S.T) + "C", true);
-  } else if (TRIPS[k]) failRun(TRIPS[k][0], TRIPS[k][1], true);
+function setPower(v) {
+  S.power = v; S.notice = null;
+  if (S.heat && (startBlock() !== null)) trip("power");   /* the input went away under a run */
+}
+function setModule(v) {
+  S.module = v; S.notice = null;
+  if (S.heat && v !== "plate") trip(v === "none" ? "removed" : "changed");
+  S.hold = clamp(S.hold, SET_MIN, Math.min(SET_MAX, maxC()));
 }
 
+/* ===========================================================================
+ * The hash: what the page opens on, so a screen can be reached without
+ * clicking to it. Tokens separated by commas, in order:
+ *   empty                  the disk holds no programs
+ *   plate | none | iron    what is in the socket
+ *   dc | usb | pd          what feeds the plate
+ *   light=N                the backlight, 1 to 9
+ *   nocontact | notilt     the two refusals a start finds only when it is tried
+ *   a b A B                a tap or a hold (capital) of the left or right button
+ *   <n>s                   let n seconds of plate time pass
+ * ======================================================================== */
+function applyHash() {
+  const tokens = decodeURIComponent(location.hash.replace(/^#/, "")).split(",")
+                   .map(t => t.trim()).filter(t => t !== "");
+  for (const t of tokens) {
+    if (t === "empty") { DISK = []; S.sel = 0; }
+    else if (MODULES[t]) setModule(t);
+    else if (POWER[t]) setPower(t);
+    else if (/^light=\d$/.test(t)) { SET[SET_BACKLIGHT] = +t.slice(6); applySetting(SET_BACKLIGHT); }
+    else if (t === "nocontact") H.contact = false;
+    else if (t === "notilt") H.tilt = false;
+    else if (/^\d+s$/.test(t)) advance(parseInt(t, 10));
+    else if (t === "a") press("L", "tap");
+    else if (t === "b") press("R", "tap");
+    else if (t === "A") press("L", "hold");
+    else if (t === "B") press("R", "hold");
+  }
+  for (const [name, value] of [["module", S.module], ["power", S.power]]) {
+    const el = document.querySelector('input[name="' + name + '"][value="' + value + '"]');
+    if (el) el.checked = true;
+  }
+}
+
+/* ---------- the clock ---------- */
 let last = performance.now();
 setInterval(() => {
   const n = performance.now();
   const d = Math.min(0.25, (n - last) / 1000) * S.speed;
-  last = n; advance(d); paint();
+  last = n;
+  advance(d);
+  paint();
 }, 50);
+
+applySetting(SET_BACKLIGHT);
+applyHash();
 paint();
 
-// Console handle for what the page has no control for (and for scripted checks):
-// sim.trip("plate" | "tipped" | "hot" | "power" | "tilt" | "removed" | "changed" | "slow"),
-// sim.set("contact", false) -> "No plate contact", sim.set("tilt", false) -> "Tilt sensor is dead",
-// sim.set("volts", 6) -> "Power too low to heat", sim.set("plateMax", 200) -> "Line 2 asks too much heat".
-window.sim = { S, H, advance, press, trip, buttons, compose, paint,
+/*
+ * The console handle, for what the page has no switch for:
+ *   sim.trip("plate" | "tipped" | "hot" | "power" | "tilt" | "removed" | "changed" | "slow")
+ *   sim.set("contact", false)  -> "No plate contact" when a start is tried
+ *   sim.set("tilt", false)     -> "Tilt sensor is dead"
+ *   sim.set("vin_mv", 6000)    -> "Power too low to heat"
+ *   sim.advance(600)           -> ten minutes of plate time at once
+ */
+window.sim = { S, H, SET, CH, advance, press, trip, buttons, compose, paint,
   set(k, v) { H[k] = v; paint(); } };
 </script>
 </body>

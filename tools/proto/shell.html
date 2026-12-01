@@ -1,0 +1,410 @@
+<!doctype html>
+<!--
+  The page of the emulator (docs/emulator/index.html): emcc puts the firmware, built for WebAssembly, into
+  {{{ SCRIPT }}} at the end, and this page is the plate around it -- a drawing of the body, the glass, the light bar
+  and the two buttons, nothing of the interface itself. The body is drawn here in SVG and CSS, after a photograph
+  of the plate; no picture is fetched and nothing is loaded from anywhere, so the whole page is one file that opens
+  from a disk as well as from a web server.
+
+  The glass is a canvas of 160 x 80 pixels shown four times over, pixel for pixel, out of the frame buffer the
+  firmware pushes to its panel. The buttons are the ones on the sides of the body, A at the left and B at the
+  right, each at the edge of the screen whose icon column the firmware draws for it; the
+  page only says which one is down and the firmware itself times the tap and the hold (tools/proto/proto.c). The
+  light bar above the screen shows the colour the firmware holds on the RGB LED, and the heating plate warms with
+  the temperature the model of the plate has reached.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>openware-mhp50 emulator</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { background: #0c0d0f; }
+  body { margin: 0; padding: 28px 16px 48px;
+         color: #9aa0a6; font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+         -webkit-text-size-adjust: 100%; }
+  main { max-width: 1040px; margin: 0 auto; }
+
+  h1 { margin: 0 0 22px; font-size: 17px; font-weight: 600; letter-spacing: .02em; color: #d6dade; }
+  h1 span { color: #6f757b; font-weight: 400; }
+
+  /* The drawing is laid out in pixels, because the glass must stay a whole four times the panel; a window too
+     narrow for it gets the whole plate scaled down instead of a broken layout. */
+  .stage { position: relative; width: 100%; height: 812px; overflow: hidden; }
+  .device { position: absolute; left: 50%; top: 0; width: 1040px; height: 812px;
+            margin-left: -520px; transform-origin: 50% 0; }
+  .shell { position: absolute; left: 0; top: 0; display: block; }
+
+  .glass { position: absolute; left: 200px; top: 358px; width: 640px; height: 320px;
+           background: #000; image-rendering: pixelated; image-rendering: crisp-edges; }
+
+  /* The light bar: dark glass in a recess until the firmware asks the LED for a colour (the M150 of a program). */
+  .led { position: absolute; left: 322px; top: 280px; width: 396px; height: 28px;
+         border-radius: 4px 4px 13px 13px;
+         background: linear-gradient(#20242a, #101317 45%, #0a0c0f);
+         box-shadow: inset 0 1px 0 rgba(255,255,255,.1), inset 0 -8px 12px rgba(0,0,0,.6); }
+
+  .key { position: absolute; top: 444px; width: 76px; height: 148px; padding: 0; border: 0;
+         border-radius: 12px; cursor: pointer; touch-action: manipulation;
+         -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  .key-a { left: 14px;
+         background: linear-gradient(90deg, #41454b, #2b2f34 52%, #212428);
+         box-shadow: -4px 0 0 #0a0b0c, -6px 0 10px rgba(0,0,0,.55),
+                     inset 1px 0 0 rgba(255,255,255,.16), inset -2px 0 3px rgba(0,0,0,.45); }
+  .key-b { left: 950px;
+         background: linear-gradient(270deg, #41454b, #2b2f34 52%, #212428);
+         box-shadow: 4px 0 0 #0a0b0c, 6px 0 10px rgba(0,0,0,.55),
+                     inset -1px 0 0 rgba(255,255,255,.16), inset 2px 0 3px rgba(0,0,0,.45); }
+  .key:focus-visible { outline: 2px solid #5b7fa8; outline-offset: 3px; }
+  /* A pressed key goes into the wall it sits in, so each side moves towards the middle of the body. */
+  .key-a:active, .key-a.down { transform: translateX(4px);
+         background: linear-gradient(90deg, #303439, #23262a 52%, #1d1f23);
+         box-shadow: 0 0 0 #0a0b0c, 1px 0 4px rgba(0,0,0,.6),
+                     inset 2px 0 5px rgba(0,0,0,.6), inset -1px 0 0 rgba(255,255,255,.05); }
+  .key-b:active, .key-b.down { transform: translateX(-4px);
+         background: linear-gradient(270deg, #303439, #23262a 52%, #1d1f23);
+         box-shadow: 0 0 0 #0a0b0c, -1px 0 4px rgba(0,0,0,.6),
+                     inset -2px 0 5px rgba(0,0,0,.6), inset 1px 0 0 rgba(255,255,255,.05); }
+
+  .note { margin: 26px auto 0; max-width: 760px; }
+  .note p { margin: 0 0 12px; }
+  .note b { color: #c6cbd0; font-weight: 600; }
+  .note a { color: #7fb0e0; }
+  kbd { font: 600 13px/1 ui-monospace, Menlo, Consolas, monospace; color: #d6dade;
+        background: #1d2024; border: 1px solid #34383d; border-bottom-width: 2px; border-radius: 4px;
+        padding: 2px 5px; }
+
+  .logbox { margin: 22px auto 0; max-width: 760px; }
+  .logbox code { font: 13px/1 ui-monospace, Menlo, Consolas, monospace; color: #9aa0a6; }
+  .logbox summary { cursor: pointer; color: #6f757b; font-size: 14px; }
+  .logbox pre { height: 220px; margin: 10px 0 0; padding: 10px; overflow-y: auto; white-space: pre-wrap;
+                font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; color: #7f9a7f;
+                background: #121315; border: 1px solid #26282b; border-radius: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>openware-mhp50 <span>&mdash; the firmware in a browser</span></h1>
+
+  <div class="stage" id="stage">
+    <div class="device" id="device">
+      <svg class="shell" width="1040" height="812" viewBox="0 0 1040 812" aria-hidden="true">
+        <defs>
+          <linearGradient id="g-plate" x1="0" y1="226" x2="0" y2="14" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#34383e"/><stop offset="1" stop-color="#1a1c20"/>
+          </linearGradient>
+          <linearGradient id="g-edge" x1="0" y1="226" x2="0" y2="252" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#6c737c"/><stop offset=".3" stop-color="#3f444a"/>
+            <stop offset="1" stop-color="#1c1e22"/>
+          </linearGradient>
+          <linearGradient id="g-face" x1="0" y1="252" x2="0" y2="796" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#2e3238"/><stop offset=".06" stop-color="#23262a"/>
+            <stop offset=".75" stop-color="#17191c"/><stop offset="1" stop-color="#101214"/>
+          </linearGradient>
+          <linearGradient id="g-under" x1="0" y1="252" x2="0" y2="296" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#000" stop-opacity=".75"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
+          </linearGradient>
+          <radialGradient id="g-hot" cx=".5" cy=".5" r=".58">
+            <stop offset="0" stop-color="#ffb04a"/><stop offset=".45" stop-color="#ff6a12" stop-opacity=".82"/>
+            <stop offset="1" stop-color="#b32a02" stop-opacity="0"/>
+          </radialGradient>
+          <radialGradient id="g-ground" cx=".5" cy=".5" r=".5">
+            <stop offset="0" stop-color="#000" stop-opacity=".6"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
+          </radialGradient>
+          <clipPath id="clip-plate">
+            <polygon points="130,14 910,14 1020,226 20,226"/>
+          </clipPath>
+        </defs>
+
+        <ellipse cx="520" cy="798" rx="470" ry="20" fill="url(#g-ground)"/>
+
+        <!-- The heating plate, seen from in front and a little above: its lattice and its heat are drawn by the
+             script below, which lays them out on the same view. -->
+        <polygon points="130,14 910,14 1020,226 20,226" fill="url(#g-plate)"/>
+        <g clip-path="url(#clip-plate)">
+          <g id="lattice"></g>
+          <polygon id="heat" points="130,14 910,14 1020,226 20,226" fill="url(#g-hot)" opacity="0"/>
+        </g>
+        <polygon points="130,14 910,14 1020,226 20,226" fill="none" stroke="#000" stroke-opacity=".55" stroke-width="2"/>
+
+        <!-- The milled edge of the plate and the shadow it throws on the body -->
+        <path d="M20 226 H1020 L1012 252 H28 Z" fill="url(#g-edge)"/>
+        <path d="M20 227 H1020" stroke="#8d959e" stroke-opacity=".4" stroke-width="2"/>
+
+        <!-- The body -->
+        <rect x="0" y="252" width="1040" height="544" rx="24" fill="url(#g-face)"/>
+        <rect x="0" y="252" width="1040" height="544" rx="24" fill="url(#g-under)"/>
+        <rect x=".75" y="252.75" width="1038.5" height="542.5" rx="24" fill="none"
+              stroke="#474c53" stroke-opacity=".45" stroke-width="1.5"/>
+        <path d="M24 253 H1016" stroke="#6b7076" stroke-opacity=".35" stroke-width="2"/>
+        <path d="M18 756 H1022" stroke="#000" stroke-opacity=".5" stroke-width="2"/>
+        <path d="M18 758 H1022" stroke="#50555b" stroke-opacity=".18" stroke-width="2"/>
+        <text x="1000" y="786" text-anchor="end" fill="#4b5056" fill-opacity=".75"
+              font-family="ui-sans-serif, system-ui, Helvetica, Arial, sans-serif"
+              font-size="19" font-weight="600" letter-spacing="3">MHP50</text>
+
+        <!-- The recess of the light bar -->
+        <rect x="316" y="274" width="408" height="40" rx="15" fill="#0b0c0e"/>
+        <rect x="316.5" y="274.5" width="407" height="39" rx="15" fill="none" stroke="#3b4046" stroke-opacity=".5"/>
+
+        <!-- The window of the screen: the glass of the canvas sits in the middle of it -->
+        <rect x="184" y="342" width="672" height="352" rx="10" fill="#050506"/>
+        <rect x="184.5" y="342.5" width="671" height="351" rx="10" fill="none" stroke="#3b4046" stroke-opacity=".45"/>
+        <rect x="198" y="356" width="644" height="324" rx="2" fill="#000"/>
+
+        <!-- The seats the two buttons sit in, one in each side wall of the body -->
+        <rect x="6" y="436" width="92" height="164" rx="16" fill="#08090b"/>
+        <rect x="6.75" y="436.75" width="90.5" height="162.5" rx="16" fill="none"
+              stroke="#4a4f56" stroke-opacity=".35" stroke-width="1.5"/>
+        <rect x="942" y="436" width="92" height="164" rx="16" fill="#08090b"/>
+        <rect x="942.75" y="436.75" width="90.5" height="162.5" rx="16" fill="none"
+              stroke="#4a4f56" stroke-opacity=".35" stroke-width="1.5"/>
+      </svg>
+
+      <div class="led" id="led"></div>
+      <canvas class="glass" id="glass" width="160" height="80" aria-label="The screen of the plate"></canvas>
+      <button class="key key-a" id="key-a" aria-label="Button A, the left one" title="Button A (key Z)"></button>
+      <button class="key key-b" id="key-b" aria-label="Button B, the right one" title="Button B (key X)"></button>
+    </div>
+  </div>
+
+  <section class="note">
+    <p>The firmware of <b>openware-mhp50</b> built for WebAssembly: the same C that draws the screen of a Miniware
+       MHP50 hot plate and reads its two buttons, running here against a model of the plate.</p>
+    <p>Click the buttons at the sides of the plate, or press <kbd>Z</kbd> and <kbd>X</kbd>: a tap moves, a hold of
+       0.7 s does
+       what the icon at that edge of the screen shows. Nothing gets hot &mdash; the plate, its sensors and the power
+       supply are a model, and the programs on the disk are the .gcode files of the repository.</p>
+    <p><a href="https://github.com/vvzvlad/openware-mhp50">github.com/vvzvlad/openware-mhp50</a></p>
+  </section>
+
+  <details class="logbox">
+    <summary>The log the plate keeps &mdash; what <code>make log</code> reads out of it over USB</summary>
+    <pre id="log"></pre>
+  </details>
+</main>
+
+<script>
+// How fast the plate's clock runs against this computer's: 1 is real time, as on the bench.
+var SPEED = 1;
+
+var Module = {
+  onRuntimeInitialized: function () { start(); }
+};
+
+/*
+ * The plate's top surface in the drawing. It is seen from in front and a little above, through a pinhole, so the
+ * back edge is the narrower one and the lattice on it closes up towards the back. A point of the plate is (u, t):
+ * u across it, 0 at the left edge and 1 at the right; t into it, 0 at the front edge and 1 at the back. In such a
+ * view the half-width of a row and the y it is drawn at go together, so one number carries both.
+ */
+var PLATE = { cx: 520, yf: 226, yb: 14, wf: 500, wb: 390 };
+var P_K = PLATE.wf / PLATE.wb - 1;
+var P_B = (PLATE.yf - PLATE.yb) / (PLATE.wf - PLATE.wb);
+var P_A = PLATE.yf - P_B * PLATE.wf;
+
+function plate(u, t) {
+  var w = PLATE.wf / (1 + P_K * t);
+  return { x: PLATE.cx + (2 * u - 1) * w, y: P_A + P_B * w, w: w };
+}
+
+/* The lattice of the heating surface: the plate is 62 x 56 mm, the pad milled into it 50 x 50 in the middle, and
+   the ribs run across it at 45 degrees. A straight line of the plate stays straight in this view, so each rib is
+   drawn from its two ends. */
+var PW = 62, PD = 56;
+var PAD = { x0: 6, x1: 56, y0: 3, y1: 53 };
+var RIB_MM = 6.25;
+
+function ribs() {
+  var out = [], c;
+
+  for (c = PAD.x0 + PAD.y0; c <= PAD.x1 + PAD.y1; c += RIB_MM) {      // the ribs going one way: x + y = c
+    out.push(clipRib(c, 1));
+  }
+  for (c = PAD.x0 - PAD.y1; c <= PAD.x1 - PAD.y0; c += RIB_MM) {      // and the other: x - y = c
+    out.push(clipRib(c, -1));
+  }
+  return out.filter(function (r) { return r; });
+}
+
+/* One rib, cut to the pad: dir 1 for x + y = c, dir -1 for x - y = c. */
+function clipRib(c, dir) {
+  var lo = dir > 0 ? Math.max(PAD.x0, c - PAD.y1) : Math.max(PAD.x0, c + PAD.y0);
+  var hi = dir > 0 ? Math.min(PAD.x1, c - PAD.y0) : Math.min(PAD.x1, c + PAD.y1);
+
+  if (hi - lo < 0.5) return null;
+  return [{ x: lo, y: dir > 0 ? c - lo : lo - c }, { x: hi, y: dir > 0 ? c - hi : hi - c }];
+}
+
+function drawLattice() {
+  var g = document.getElementById('lattice');
+  var svgns = 'http://www.w3.org/2000/svg';
+  var list = ribs();
+
+  // The pad itself, a shade darker than the plate around it.
+  var corners = [[PAD.x0, PAD.y0], [PAD.x1, PAD.y0], [PAD.x1, PAD.y1], [PAD.x0, PAD.y1]].map(function (p) {
+    var q = plate(p[0] / PW, p[1] / PD);
+    return q.x.toFixed(1) + ',' + q.y.toFixed(1);
+  }).join(' ');
+  var pad = document.createElementNS(svgns, 'polygon');
+  pad.setAttribute('points', corners);
+  pad.setAttribute('fill', '#14161a');
+  g.appendChild(pad);
+
+  // Each rib twice: the shadow it throws, then the lit metal of its top. A rib at the back is drawn thinner,
+  // because it is further away.
+  [[1.8, '#07080a', .85], [0, '#5a6066', 1]].forEach(function (pass) {
+    list.forEach(function (rib) {
+      var a = plate(rib[0].x / PW, rib[0].y / PD);
+      var b = plate(rib[1].x / PW, rib[1].y / PD);
+      var line = document.createElementNS(svgns, 'line');
+
+      line.setAttribute('x1', a.x.toFixed(1)); line.setAttribute('y1', (a.y + pass[0]).toFixed(1));
+      line.setAttribute('x2', b.x.toFixed(1)); line.setAttribute('y2', (b.y + pass[0]).toFixed(1));
+      line.setAttribute('stroke', pass[1]);
+      line.setAttribute('stroke-opacity', pass[2]);
+      line.setAttribute('stroke-width', (2.4 * (a.w + b.w) / 2 / PLATE.wf).toFixed(2));
+      g.appendChild(line);
+    });
+  });
+
+  // The edge of the pad.
+  var frame = document.createElementNS(svgns, 'polygon');
+  frame.setAttribute('points', corners);
+  frame.setAttribute('fill', 'none');
+  frame.setAttribute('stroke', '#6a7077');
+  frame.setAttribute('stroke-opacity', '.45');
+  frame.setAttribute('stroke-width', '1.6');
+  g.appendChild(frame);
+
+  // The hot glow sits on the pad, not on the whole plate.
+  document.getElementById('heat').setAttribute('points', corners);
+}
+
+function start() {
+  var canvas = document.getElementById('glass');
+  var ctx = canvas.getContext('2d');
+  var image = ctx.createImageData(160, 80);
+  var logBox = document.getElementById('log');
+  var ledBar = document.getElementById('led');
+  var heat = document.getElementById('heat');
+  var shown = -1;                                     // the version of the glass already blitted
+  var ledShown = -1, heatShown = -1;
+  var last = performance.now();
+
+  // The glass: RGB565 out of the firmware's frame buffer, as the panel takes it.
+  function blit() {
+    var version = Module._proto_framebuffer_version();
+    if (version === shown) return;
+    shown = version;
+    var px = new Uint16Array(Module.HEAPU16.buffer, Module._proto_framebuffer(), 160 * 80);
+    var out = image.data;
+    for (var i = 0, o = 0; i < px.length; i++) {
+      var p = px[i];
+      out[o++] = (p >> 11 & 0x1f) * 255 / 31;
+      out[o++] = (p >> 5 & 0x3f) * 255 / 63;
+      out[o++] = (p & 0x1f) * 255 / 31;
+      out[o++] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+  }
+
+  // The light bar, in the colour the firmware holds on the LED: dark glass while it is off.
+  function paintLed() {
+    var c = Module._proto_led() >>> 0;
+    if (c === ledShown) return;
+    ledShown = c;
+    if (!c) {
+      ledBar.style.background = '';
+      ledBar.style.boxShadow = '';
+      return;
+    }
+    var r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255;
+    var rgb = function (k, a) {
+      return 'rgba(' + Math.round(Math.min(255, r * k)) + ',' + Math.round(Math.min(255, g * k)) + ','
+             + Math.round(Math.min(255, b * k)) + ',' + a + ')';
+    };
+    ledBar.style.background = 'radial-gradient(ellipse at 50% 25%, ' + rgb(1.9, 1) + ' 0%, ' + rgb(1.15, 1) + ' 45%, '
+                              + rgb(.65, 1) + ' 100%)';
+    ledBar.style.boxShadow = '0 0 16px 2px ' + rgb(1, .85) + ', 0 0 54px 16px ' + rgb(1, .35)
+                             + ', inset 0 1px 2px rgba(255,255,255,.55)';
+  }
+
+  // The heating plate warms with the model's plate: nothing below 45 C, the full glow at 260 C.
+  function paintHeat() {
+    var c = Module._proto_plate_dc() / 10;
+    var k = Math.max(0, Math.min(1, (c - 45) / 215));
+    var value = Math.round(k * 62) / 100;
+    if (value === heatShown) return;
+    heatShown = value;
+    heat.setAttribute('opacity', value);
+  }
+
+  function drainLog() {
+    var text = Module.UTF8ToString(Module._proto_log_take());
+    if (!text) return;
+    var atEnd = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 4;
+    logBox.textContent += text;
+    if (atEnd) logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function frame(now) {
+    var ms = Math.min(Math.round((now - last) * SPEED), 500);   // a tab that was away does not replay its hours
+    last = now;
+    if (ms > 0) Module._proto_step(ms);
+    blit();
+    paintLed();
+    paintHeat();
+    drainLog();
+    requestAnimationFrame(frame);
+  }
+
+  // The two buttons: the page says which is down, the firmware times the tap and the hold.
+  var keys = [{ el: document.getElementById('key-a'), key: 'z', down: false },
+              { el: document.getElementById('key-b'), key: 'x', down: false }];
+
+  keys.forEach(function (k, i) {
+    function set(down) {
+      if (k.down === down) return;
+      k.down = down;
+      k.el.classList.toggle('down', down);
+      Module._proto_button(i, down ? 1 : 0);
+    }
+    k.el.addEventListener('mousedown', function (e) { e.preventDefault(); set(true); });
+    k.el.addEventListener('mouseup', function () { set(false); });
+    k.el.addEventListener('mouseleave', function () { set(false); });
+    k.el.addEventListener('touchstart', function (e) { e.preventDefault(); set(true); });
+    k.el.addEventListener('touchend', function (e) { e.preventDefault(); set(false); });
+    k.el.addEventListener('touchcancel', function () { set(false); });
+    k.el.addEventListener('click', function (e) { e.preventDefault(); });
+    k.set = set;
+  });
+  window.addEventListener('keydown', function (e) {
+    keys.forEach(function (k) { if (e.key === k.key && !e.repeat) { e.preventDefault(); k.set(true); } });
+  });
+  window.addEventListener('keyup', function (e) {
+    keys.forEach(function (k) { if (e.key === k.key) k.set(false); });
+  });
+  // A window left with a button held would hold it for ever: the finger goes up with the window.
+  window.addEventListener('blur', function () { keys.forEach(function (k) { k.set(false); }); });
+
+  requestAnimationFrame(frame);
+}
+
+// A window too narrow for the drawing gets the whole plate scaled down; at full size the glass stays pixel for pixel.
+function fit() {
+  var stage = document.getElementById('stage');
+  var device = document.getElementById('device');
+  var k = Math.min(1, stage.clientWidth / 1040);
+
+  device.style.transform = k < 1 ? 'scale(' + k + ')' : '';
+  stage.style.height = Math.ceil(812 * k) + 'px';
+}
+window.addEventListener('resize', fit);
+fit();
+drawLattice();                      // the plate is drawn at once, without waiting for the firmware to come up
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

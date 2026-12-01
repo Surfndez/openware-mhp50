@@ -13,11 +13,12 @@ plates by their 1-Wire EEPROM, the iron adapters by PA3) and reads the temperatu
 works in one of two modes: a constant temperature set with the buttons (5 °C a press), or a G-code profile picked from
 the files on the plate's USB disk. A profile walks the setpoint by time and drives the fan (`M200`, never below the
 stock curve), the RGB LED (`M150`) and the buzzer (`K150`). The plates heat in both modes with the stock's heater and
-regulator, from the DC jack only (8 V or more); the iron adapters do not heat yet. The stock's protections stop the
-heating: no plate (the thermocouple open, or the heater resistance outside 2–7 Ω), the plate tilted over 30°, the
-module body above 80 °C, the input below 8 V (or a dip below 4.5 V); the stock's time limit in constant temperature is
-left out on purpose, it heats until stopped. The plate talks USB-PD to a charger on its USB-C and asks for the most
-powerful fixed profile up to 20 V, but it does not heat from that yet. To the computer the application is the stock
+regulator, from the DC jack (8 V or more) or from a USB-PD charger; the iron adapters do not heat yet. The stock's
+protections stop the heating: no plate (the thermocouple open, or the heater resistance outside 2–7 Ω), the plate
+tilted over 30°, the module body above 80 °C, the input below 8 V (or a dip below 4.5 V); the stock's time limit in
+constant temperature is left out on purpose, it heats until stopped. The plate talks USB-PD to a charger on its
+USB-C, asks for the most powerful fixed profile up to 20 V and heats on what it is granted, within the power of the
+contract. To the computer the application is the stock
 USB disk `MHP50_APP` (the same volume in the plate's external flash), where the profiles go — in the disk mode, which
 is entered from the settings for as long as it takes to copy a file; outside it the computer sees no medium and the
 volume belongs to the plate, so the two never write it at once. It keeps a crash record and writes what the screen
@@ -27,15 +28,24 @@ computer plugged in afterwards sees what happened. Both show up on USB as 1209:0
 W25Q64 reads). The loader is installed once through the stock Miniware DFU disk at 0x08010000; after that the
 application (0x08012000) is flashed over USB with `make flash`, without any button.
 
+## Try the interface without a plate
+
+[The emulator](https://vvzvlad.github.io/openware-mhp50/emulator/) is this firmware itself, built for WebAssembly
+and put inside a drawing of the plate: the screen is drawn by the same C that drives the panel, the two buttons at
+the sides are the real ones, and the plate, its sensors and the power supply are a model, so nothing gets hot. It is
+one file, `docs/emulator/index.html`, which opens from a disk as well: `make emulator` builds it with emscripten.
+
 ## The screen
 
 The two buttons have nothing written on them, so the screen says what they do: an icon at each edge for a tap and
 another under it for a hold, with a Morse dot or dash beneath each one. Three rules cover every screen - a tap
-moves, a hold on the left opens and goes back, a hold on the right starts and stops.
+moves, a hold on the left opens what is selected and goes back, a hold on the right does what the selected row is
+for: it starts and stops the heating, opens the settings, opens a value for editing and enters the disk mode.
 
 Home is the list: its first row is heating by hand, the rows under it are the profiles on the disk, and the last
-one is the settings - backlight, buzzer, the power limit of the DC jack, a thermocouple offset and a limit for
-USB-PD, which does nothing until heating from PD is written. They live in a flash page of their own, so they survive
+one is the settings - backlight, buzzer, the power limit of the DC jack, a thermocouple offset, a limit for
+USB-PD, where 0 means the whole power of the contract, and the tilt sensor, which can be turned off when a plate
+that is not level is the point. They live in a flash page of their own, so they survive
 both a restart and a firmware update. The last row of the settings is not a value but the way into the disk mode.
 
 <img src="docs/screens/list_home.png" width="320">
