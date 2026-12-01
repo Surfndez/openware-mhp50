@@ -44,7 +44,7 @@
 <p class="hint">
   Short press moves, a long press of the left button opens the selected row and goes back, a long press of the
   right button does what the row is for. The page opens on any screen through the hash:
-  <code>#B,120s</code> starts the selected row and runs it two minutes,
+  <code>#B,120s</code> on a file starts it and runs it two minutes (on manual heating, <code>#B,B,120s</code> heats to the first preset),
   <code>#a,B</code> opens the settings, <code>#empty</code> empties the disk,
   and <code>plate|none|iron</code>, <code>dc|usb|pd</code>, <code>light=9</code> set the switches.
 </p>
@@ -88,6 +88,7 @@ const AMBIENT = 24;
 const HOT_C = 50;                               /* the big number turns red above this */
 const MANUAL_TOL = 2.0;                         /* how near manual heating calls itself "At temperature" */
 const SET_MIN = 50, SET_MAX = 350, SET_STEP = 5, SET_START = 100;   /* manual heating, C */
+const PRESETS = [100, 150, 215, 245];           /* the temperatures manual heating offers before the buttons, C */
 const VIN_MIN_MV = 8000;                        /* less than this cannot heat (fw/app/regulator.h) */
 
 /* A press has to outlive one 15 ms scan to count; held past HOLD_MS it fires as a hold (fw/app/buttons.c). */
@@ -311,8 +312,9 @@ const SETTINGS = [
   { name:"Tilt",       min:0,    max:1,   step:1, def:1,  show:v => v !== 0 ? "on" : "off" },
 ];
 const SET_BACKLIGHT = 0, SET_BEEP = 1, SET_TIP = 4, SET_TILT = 5;
-const DISK_ROW = SETTINGS.length;               /* the "USB disk" row comes after the values */
-const SETTINGS_ROWS = SETTINGS.length + 1;
+const PRESETS_ROW = SETTINGS.length;            /* "Presets" is a door to a list, after the values */
+const DISK_ROW = SETTINGS.length + 1;           /* the "USB disk" row comes last */
+const SETTINGS_ROWS = SETTINGS.length + 2;
 const SET = SETTINGS.map(s => s.def);
 
 /* ===========================================================================
@@ -337,11 +339,13 @@ const S = {
   T: AMBIENT,                 /* the plate itself, C; what the screen shows adds the tip offset */
   sp: 0,                      /* the setpoint the heater drives to, C; 0 is off */
   module: "plate", power: "dc", speed: 1,
-  screen: "list",             /* list manual steps run end settings disk */
+  screen: "list",             /* list pick manual steps run end settings presets disk */
   hold: SET_START,            /* manual heating, C */
   sel: 0, view: 0,            /* the list: row 0 is manual heating, the last row is the settings */
   stepsView: 0, followed: -1,
-  setSel: 0, setView: 0, editing: false, setWas: 0,
+  setSel: 0, setView: 0, editing: false, setWas: 0,   /* editing and setWas serve the presets list too */
+  pickSel: 0, pickView: 0,    /* the choice before manual heating: the presets, then "Set by hand" */
+  preSel: 0, preView: 0,      /* the presets list of the settings */
   heat: null,                 /* { kind:"manual"|"prog", t, prog, R } while a run goes */
   end: null,                  /* what the screen of a finished or stopped run says */
   notice: null,               /* a start refused in the moment of the press: red until the next try */
@@ -407,7 +411,7 @@ function programBlock(p) {
 /* Whether this screen offers start for what is selected now. */
 function canStart() {
   if (startBlock()) return false;
-  if (S.screen === "manual" || (S.screen === "list" && S.sel === 0)) return true;
+  if (S.screen === "manual" || (S.screen === "pick" && S.pickSel < PRESETS.length)) return true;
   const p = S.screen === "steps" || S.screen === "list" ? selProg() : null;
   return !!p && !programBlock(p);
 }
@@ -641,9 +645,7 @@ function trip(k) {
 
 /* ---------- starting ---------- */
 function startRun() {
-  const prog = S.screen === "manual" ? null
-             : S.screen === "steps" ? selProg()
-             : S.sel === 0 ? null : selProg();
+  const prog = S.screen === "manual" || S.screen === "pick" ? null : selProg();
   S.notice = null; S.lastFault = null;
   if (startBlock() || (prog && programBlock(prog))) return;
   /* The two refusals found only in the moment of the start; the screen stays as it was. */
@@ -735,6 +737,9 @@ function setHold(step) {
   S.hold = clamp(S.hold + step, SET_MIN, Math.min(SET_MAX, maxC()));
   if (S.heat && S.heat.kind === "manual") chartManualSet(S.hold);
 }
+function presetChange(dir) {
+  PRESETS[S.preSel] = clamp(PRESETS[S.preSel] + dir * SET_STEP, SET_MIN, Math.min(SET_MAX, maxC()));
+}
 function settingsChange(dir) {
   const s = SETTINGS[S.setSel];
   SET[S.setSel] = clamp(SET[S.setSel] + dir * s.step, s.min, s.max);
@@ -750,7 +755,7 @@ function applySetting(i) {
 }
 /* Opening the selected row of the list. */
 function openRow() {
-  if (S.sel === 0) go("manual");
+  if (S.sel === 0) go("pick");
   else if (selSettings()) go("settings");
   else if (!selProg().bad) go("steps");
 }
@@ -767,11 +772,12 @@ function buttons() {
     case "list":
       return {
         L: { tap: act("up", () => moveSel("sel", "view", nRows(), -1)),
-             hold: selSettings() ? NONE                     /* the settings open from the right instead */
-                 : S.sel === 0 ? act("set", openRow)
+             hold: selSettings() || S.sel === 0 ? NONE      /* the settings and manual heating open from the right instead */
                  : prog.bad ? NONE : act("steps", openRow) },
         R: { tap: act("down", () => moveSel("sel", "view", nRows(), 1)),
-             hold: selSettings() ? act("gear", openRow) : start } };
+             hold: selSettings() ? act("gear", openRow)
+                 : S.sel === 0 ? act("start", openRow)       /* no heat yet: the choice of how much comes first */
+                 : start } };
     case "settings":
       if (S.editing) {
         return {
@@ -785,14 +791,38 @@ function buttons() {
              hold: act("back", () => go("list")) },
         R: { tap: act("down", () => moveSel("setSel", "setView", SETTINGS_ROWS, 1)),
              hold: S.setSel === DISK_ROW ? act("start", () => go("disk"))
+                 : S.setSel === PRESETS_ROW ? act("start", () => go("presets"))
                  : act("edit", () => { S.setWas = SET[S.setSel]; S.editing = true; }) } };
+    case "presets":
+      if (S.editing) {
+        return {
+          L: { tap: act("colder", () => presetChange(-1)),
+               hold: act("back", () => { PRESETS[S.preSel] = S.setWas; S.editing = false; }) },
+          R: { tap: act("hotter", () => presetChange(1)),
+               hold: act("done", () => { S.editing = false; }) } };
+      }
+      return {
+        L: { tap: act("up", () => moveSel("preSel", "preView", PRESETS.length, -1)),
+             hold: act("back", () => go("settings")) },
+        R: { tap: act("down", () => moveSel("preSel", "preView", PRESETS.length, 1)),
+             hold: act("edit", () => { S.setWas = PRESETS[S.preSel]; S.editing = true; }) } };
+    case "pick": {
+      const byHand = S.pickSel === PRESETS.length;
+      return {
+        L: { tap: act("up", () => moveSel("pickSel", "pickView", PRESETS.length + 1, -1)),
+             hold: act("back", () => go("list")) },
+        R: { tap: act("down", () => moveSel("pickSel", "pickView", PRESETS.length + 1, 1)),
+             hold: byHand ? act("edit", () => go("manual"))
+                 : canStart() ? act("start", () => { S.hold = PRESETS[S.pickSel]; startRun(); })
+                 : NONE } };
+    }
     case "disk":
       /* The volume belongs to the computer: there is nothing here but the way out. */
       return { L: { tap: NONE, hold: act("back", () => go("settings")) }, R: { tap: NONE, hold: NONE } };
     case "manual":
       return {
         L: { tap: act("colder", () => setHold(-SET_STEP)),
-             hold: running ? NONE : act("back", () => go("list")) },
+             hold: running ? NONE : act("back", () => go("pick")) },
         R: { tap: act("hotter", () => setHold(SET_STEP)),
              hold: running ? act("stop", stopByHand) : start } };
     case "steps":
@@ -829,7 +859,14 @@ function listRows() {
     .concat([{ text: "Settings" }]);
 }
 function settingsRows() {
-  return SETTINGS.map((s, i) => ({ text: s.name + ": " + s.show(SET[i]) })).concat([{ text: "USB disk" }]);
+  return SETTINGS.map((s, i) => ({ text: s.name + ": " + s.show(SET[i]) }))
+    .concat([{ text: "Presets" }, { text: "USB disk" }]);
+}
+function pickRows() {
+  return PRESETS.map(c => ({ text: c + "C" })).concat([{ text: "Set by hand" }]);
+}
+function presetRows() {
+  return PRESETS.map(c => ({ text: c + "C" }));
 }
 /* The message bar of a program standing: a refusal, what stops a start, or the summary. */
 function programMessage(f, prog) {
@@ -863,10 +900,19 @@ function compose() {
       f.view = S.view;
       if (selSettings()) f.msg = ["", "", COL.white];      /* the settings row has nothing to say */
       else if (prog) programMessage(f, prog);
+      else if (S.sel === 0 && DISK.length === 0) f.msg = ["USB disk is in settings", "", COL.white];
+      else f.msg = ["Pick a temperature", "", COL.white];
+      break;
+    }
+    case "pick": {
+      f.title = ["Manual heating", "", COL.yellow];
+      f.rows = pickRows(); f.n = f.rows.length; f.sel = S.pickSel;
+      S.pickView = pageOf(S.pickView, S.pickSel, f.n);
+      f.view = S.pickView;
+      if (S.pickSel === PRESETS.length) f.msg = ["Right sets it with buttons", "", COL.white];
       else if (S.notice) f.msg = [S.notice, "", COL.red];
       else if (block) f.msg = [block, "", COL.white];
-      else if (DISK.length === 0) f.msg = ["USB disk is in settings", "", COL.white];
-      else f.msg = ["Heats to " + S.hold + "C, set by hand", "", COL.white];
+      else f.msg = ["Right heats to " + PRESETS[S.pickSel] + "C", "", COL.white];
       break;
     }
     case "manual":
@@ -892,6 +938,13 @@ function compose() {
       f.rows = settingsRows(); f.n = f.rows.length; f.sel = S.setSel;
       S.setView = pageOf(S.setView, S.setSel, f.n);
       f.view = S.setView;
+      if (S.editing) f.msg = ["Right keeps, left undoes", "", COL.white];
+      break;
+    case "presets":
+      f.title = ["Presets", "", COL.yellow];
+      f.rows = presetRows(); f.n = f.rows.length; f.sel = S.preSel;
+      S.preView = pageOf(S.preView, S.preSel, f.n);
+      f.view = S.preView;
       if (S.editing) f.msg = ["Right keeps, left undoes", "", COL.white];
       break;
     case "disk":
