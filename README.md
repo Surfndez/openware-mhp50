@@ -58,6 +58,74 @@ make stock      # plate plugged in with A held: the stock APP V3.02 and UI V2.01
 
 `make help` lists the targets.
 
+## Heating profiles
+
+A profile is a text file with the extension `.gcode` on the plate's USB disk. The firmware reads every one of them
+when it starts and after anything writes to the disk, and puts it in the list on the screen under the name given by
+`P001`; a file that does not parse is shown in red with the line to blame. `profiles/` in this repository holds
+three to start from: lead-free paste, leaded paste and drying a board.
+
+The dialect is the part of the Ukuetis kiln controller's G-code that fits a hot plate. One command a line,
+everything after `;` is a comment, temperatures in whole degrees C, and `H`, `M` and `C` in a time argument are
+hours, minutes and seconds, which add up (`K107 S165 M1 C30` holds for 90 seconds).
+
+| Command | What it does |
+| --- | --- |
+| `P001 <name>` | the name of the profile, the rest of the line; it is what the list shows |
+| `K203 S<C> [H<h>] [M<min>] [C<s>]` | walk the setpoint to S over the time given |
+| `K203 S<C> R<C per hour>` | walk it at a rate; `R0` puts it there at once |
+| `K107 S<C> [H<h>] [M<min>] [C<s>]` | put the setpoint at S and hold it for the time given |
+| `K201 S<C>` | heater off until the plate has cooled to S, then carry on |
+| `M200 S<0..100>` | the fan, in percent; never below the curve the module's own sensor asks for |
+| `M150 R<0..255> G<0..255> B<0..255>` | the RGB LED; a letter left out is 0 |
+| `K150` | a beep |
+| `P150 D<C>` or `P150 P<%>` | how close to the target counts as reached; 2.0 C by default |
+| `P151 C<s>` | how long a ramp step has to stay that close before it ends; 5 s by default |
+| `P152 C<s>` | the same before a hold starts counting its time; 20 s by default |
+| `P106 S<C>` | the highest setpoint the profile is allowed to ask for |
+
+A command the firmware does not know is skipped, the way the kiln controller skips what is not for it, so a file
+written for an oven runs here without its oven lines. A command it does know but cannot read rejects the whole file,
+and the screen names the line.
+
+**Time is a pace, not a promise.** `K203` moves the setpoint along the time given, but the step does not end until
+the plate itself has held the target inside the tolerance for the settle of `P151`; a hold starts counting only
+after the plate has been that close for the settle of `P152`. So a profile takes at least its planned time and
+usually a little more, and the time left on the screen is a promise of no sooner. A step that cannot get there gives
+up after its planned time plus 300 seconds plus its settle: the run stops, the heater goes off, the plate beeps and
+the screen says which step was too slow. `K201` waits with the heater off and has no limit.
+
+A step that starts with the plate already above its target by more than the tolerance plus 10 C is a cooling step:
+it runs by time alone, because waiting for a hot plate to fall to a setpoint it is not heating towards would stall
+the whole profile.
+
+Here is the lead-free profile of `profiles/`, which is what a reflow looks like end to end:
+
+```gcode
+P001 Lead-free 245C
+P150 D3             ; 3.0 C, wider than the overshoot at a step boundary
+M150 R255 G80 B0    ; amber: warming up
+K203 S150 C90       ; preheat to 150 C, about 1.4 C/s
+K203 S180 C90       ; soak 150 -> 180 C, the flux does its work
+M150 R255 G0 B0     ; red: the solder is about to melt
+K203 S245 C70       ; through the melting point up to the peak
+K107 S245 C45       ; hold the peak, 45 s of melted solder
+K150                ; the board is soldered
+M150 R0 G0 B255     ; blue: the heater is off, it cools from here on
+M200 S100           ; the fan up
+K201 S60            ; wait until the plate is down to 60 C
+K150                ; cool enough to pick up
+M200 S0             ; the fan back to the curve of the module
+```
+
+The numbers are the middle of the windows the paste makers give: soak 150-200 C for 60-120 s, peak 235-250 C and
+30-90 s above the melting point of SAC305, which is 217 C. The leaded profile sits in the windows of Sn63Pb37
+(melting point 183 C, peak 205-225 C), and the drying one bakes at 110 C, inside the 100-125 C that IPC-1601 gives
+for getting the moisture out of a board.
+
+Profiles travel over USB without the DFU disk: `tools/mhp50.py put profiles/leadfree.gcode` puts one on the plate,
+`ls` lists what is there and says which files parse, and `get` takes one back.
+
 ## License
 
 The code in this repository is under the MIT license, see `LICENSE`. The Terminus font in `vendor/fonts/` (and
