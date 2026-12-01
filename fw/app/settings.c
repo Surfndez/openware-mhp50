@@ -6,7 +6,9 @@
 #include "log.h"
 #include "mhp50.h"
 
+#ifndef PAGE_ADDR                           /* a host build (tools/proto) points it at a buffer of its own */
 #define PAGE_ADDR           (APP_END - FLASH_PAGE_SIZE)
+#endif
 #define PAGE_MAGIC          0x53544D48u     /* "HMTS" */
 #define PAGE_VERSION        1u
 #define DC_POWER_W_DEFAULT  90              /* DC_PwrMax, the stock's default */
@@ -40,6 +42,7 @@ static const struct setting_info infos[SETTING_COUNT] = {
     [SETTING_DC_POWER_W]    = { "DC power",   36,   150, 1, DC_POWER_W_DEFAULT },
     [SETTING_PD_POWER_W]    = { "PD power",   0,    140, 1, 0 },
     [SETTING_TIP_OFFSET_DC] = { "Tip offset", -200, 200, 5, 0 },
+    [SETTING_TILT]          = { "Tilt",       0,    1,   1, 1 },
 };
 
 static int16_t values[SETTING_COUNT];
@@ -146,6 +149,7 @@ char *settings_value(uint8_t s, char *out)
 
     switch (s) {
     case SETTING_BEEP:
+    case SETTING_TILT:
         return put_str(out, v != 0 ? "on" : "off");
     case SETTING_DC_POWER_W:
     case SETTING_PD_POWER_W:

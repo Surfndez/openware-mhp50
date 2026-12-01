@@ -12,8 +12,9 @@
  *   - the duty holds the power to the input's limit (heater_calc_duty_limit 0x080164BC, plate_current_from_power
  *     0x0801DAB8, heater_set_pwm_percent 0x0801C39C), again after VIN has been sampled under load (plate_vin_sampling
  *     0x0801DC80, pwr_vin_peak_track 0x08016888, pwr_update_duty_limit 0x080168F8).
- * Only a plate from the DC jack heats, at the limit of the DC power setting (36..150 W, 90 W by default, as the
- * stock's DC_PwrMax): there is no USB-PD here. The stock's
+ * Only a plate heats, and the limit of its power comes from the input: the DC power setting on the jack
+ * (36..150 W, 90 W by default, as the stock's DC_PwrMax), the USB-PD contract on USB-C, where the stock has no
+ * limit of its own because it does not heat from PD at all. The stock's
  * float arithmetic of the duty limit is in integers with the same truncations, except Vref = peak * 1.005 (see
  * heater_vin_sampling).
  *
@@ -28,6 +29,8 @@
 #include "adc.h"
 #include "board.h"
 #include "log.h"
+#include "pd.h"
+#include "regulator.h"
 #include "settings.h"
 
 #define PIN_PWM             1               /* PB1, TIM3_CH4 */
@@ -97,6 +100,7 @@ static void select_input(bool force)
     gpio_cfg(GPIOC, PIN_SWITCH_DC, GPIO_OUT_PP);
     gpio_cfg(GPIOC, PIN_SWITCH_USB, GPIO_OUT_PP);
     source = want;
+    vin_peak_mv = 0;                        /* the peak belongs to the input that is going away */
     if (want == SOURCE_DC) {
         gpio_set(GPIOC, PIN_SWITCH_DC);
     } else if (want == SOURCE_USB) {
@@ -123,6 +127,21 @@ void heater_check_input(void)
     }
 }
 
+void heater_forget_vin_peak(void)
+{
+    vin_peak_mv = 0;
+}
+
+bool heater_input_can_heat(void)
+{
+    uint32_t mv, ma;
+
+    if (source == SOURCE_DC) {
+        return true;
+    }
+    return source == SOURCE_USB && pd_contract(&mv, &ma) && mv >= REGULATOR_VIN_MIN_MV;
+}
+
 unsigned heater_source(void)
 {
     return source;
@@ -142,12 +161,35 @@ uint32_t heater_vin_mv(void)
  * for every I_lim up to 7310, that is for any Vref from 1232 mV on. A division by zero gives 0, as UDIV does in the
  * stock.
  */
+/*
+ * The watts the input allows: the setting on the DC jack; on USB-C the power of the PD contract, which the PD
+ * setting caps when it is not 0. Nothing at all on USB-C without a contract - the port gives 5 V at half an amp
+ * there, and taking the DC setting for it would let a plate pull the power of a jack that is not plugged in.
+ */
+static uint32_t power_limit_w(void)
+{
+    uint32_t mv, ma, w, set;
+
+    if (source != SOURCE_USB) {
+        return (uint32_t)settings_get(SETTING_DC_POWER_W);
+    }
+    if (!pd_contract(&mv, &ma)) {
+        return 0;
+    }
+    w = mv * ma / 1000000u;                 /* at most 20000 mV x 5000 mA, which fits */
+    set = (uint32_t)settings_get(SETTING_PD_POWER_W);
+    return set != 0 && set < w ? set : w;
+}
+
 static void set_duty_limit(uint32_t vref_mv)
 {
+    uint32_t p_lim = power_limit_w();
     uint32_t pct = DUTY_NO_R_PCT;
 
-    if (resistance != 0) {
-        uint32_t i_lim = (vref_mv != 0 ? (uint32_t)settings_get(SETTING_DC_POWER_W) * 100000u / vref_mv : 0u) & 0xFFFFu;
+    if (p_lim == 0) {
+        pct = 0;                            /* the formula below floors at 13 %, and 0 W must mean off */
+    } else if (resistance != 0) {
+        uint32_t i_lim = (vref_mv != 0 ? p_lim * 100000u / vref_mv : 0u) & 0xFFFFu;
         uint32_t i1 = (uint16_t)((i_lim * 10418u + 134000u) / 10000u);
         uint32_t i_full = vref_mv * 10u / resistance & 0xFFFFu;
 
@@ -175,7 +217,7 @@ void heater_request_vin_sampling(void)
 
 /*
  * plate_vin_sampling: the peak of 5 samples goes into the peak since boot, and the duty is set from that peak plus
- * 0.5 % (pwr_update_duty_limit; the PD voltage it also takes into account is none here). Vref = peak * 1005 / 1000:
+ * 0.5 % (pwr_update_duty_limit), with the power the input allows. Vref = peak * 1005 / 1000:
  * the stock's double product peak * 1.005 truncates to 1 mV less when the peak is a multiple of 200 mV (312 of the
  * 327 such peaks from 200 to 65400 mV).
  */

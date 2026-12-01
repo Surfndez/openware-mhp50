@@ -122,8 +122,9 @@ in it; nothing in this file is a licence to start one.
 
 When the word is given, a long press of the right button starts what is selected (`make press BUTTON=b LONG=1`), and
 the same press stops it. The firmware refuses a start it knows will not work and says why on the screen: an adapter
-in the socket (`This tip cannot heat yet`), power from USB-C (`USB power cannot heat`), the DC jack below 8 V
-(`Power too low to heat`), an empty socket (`Put a plate on to start`). Two more are only found at the press
+in the socket (`This tip cannot heat yet`), power from USB-C with no PD contract of 8 V or more
+(`USB power cannot heat`), an input below 8 V (`Power too low to heat`), an empty socket
+(`Put a plate on to start`). Two more are only found at the press
 itself, when the plate is measured and the accelerometer asked, and they answer in red on the screen the start came
 from: a silent accelerometer (`Tilt sensor is dead`) and a heater resistance outside 2.00-10.00 ohm
 (`No plate contact`).

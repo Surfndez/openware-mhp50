@@ -71,6 +71,13 @@ void lcd_vline(unsigned x, unsigned y0, unsigned y1, uint16_t color, bool dotted
 void lcd_bits(unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *rows, uint16_t fg, uint16_t bg);
 
 /*
+ * The same, for a picture wider than 16 pixels: every row takes (w + 7) / 8 bytes, bit 0 of the first byte is the
+ * leftmost pixel and the bits past the width of the last byte are ignored. The rectangle is written whole and is
+ * not clipped.
+ */
+void lcd_image(unsigned x, unsigned y, unsigned w, unsigned h, const uint8_t *bits, uint16_t fg, uint16_t bg);
+
+/*
  * The Morse mark of a press, 12 x LCD_MARK_H at x, y, drawn under the icon it belongs to (docs/UI.md 3): a dot for
  * a tap, a dash lying across for a hold, both with rounded ends. The box is written whole, so bg takes away the
  * mark that was there.

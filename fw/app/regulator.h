@@ -18,8 +18,8 @@ enum regulator_fault {
 
 /*
  * Start regulating the plate of this subtype (enum plate_subtype) at now_ms. REGULATOR_OK when started, else why not:
- *   - REGULATOR_LOW_VOLTAGE unless the input chosen at boot is the DC jack and VIN is at least 8000 mV; the heater
- *     pins are not touched before this check;
+ *   - REGULATOR_LOW_VOLTAGE unless the input in use can heat (heater_input_can_heat: the DC jack, or USB-C with a
+ *     PD contract) and VIN is at least 8000 mV; the heater pins are not touched before this check;
  *   - REGULATOR_NO_TILT when the accelerometer does not answer;
  *   - REGULATOR_NO_PLATE when the resistance measured in idle (heater_rmeas_idle, about 60 ms) is outside
  *     2.00-10.00 ohm.

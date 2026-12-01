@@ -26,6 +26,12 @@ void heater_init(void);
 unsigned heater_source(void);
 
 /*
+ * Whether the input in use can heat at all: the DC jack always, USB-C only while a PD contract of at least
+ * REGULATOR_VIN_MIN_MV is alive. The voltage that arrives is checked apart from this, against the same floor.
+ */
+bool heater_input_can_heat(void);
+
+/*
  * Take the input the comparison of heater_init() names now, if it is not the one in use: a DC jack switched on after
  * boot is picked up without a restart, which the stock does not do. Switches nothing while the heater is busy, and
  * the caller must keep it out of a run. Logs only when the input changes.
@@ -57,6 +63,13 @@ void heater_begin(uint32_t vin_mv);
 
 /* Ask for the next VIN sampling during bursts (plate_vin_sample_req 0x0801CE38). */
 void heater_request_vin_sampling(void);
+
+/*
+ * Drop the peak VIN the duty limit is worked out from. The stock keeps that peak from boot on, which is right for
+ * one input that never changes; here the input is picked again on the fly and a PD charger can lower its voltage,
+ * and a peak of the voltage that is gone would hold the duty far below what the plate may take.
+ */
+void heater_forget_vin_peak(void);
 
 /*
  * plate_vin_sampling 0x0801DC80, during a burst: 5 VIN samples 100 ms apart, then the duty limit from the peak VIN

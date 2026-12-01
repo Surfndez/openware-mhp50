@@ -313,6 +313,79 @@ static const uint16_t icon_bits[][LCD_ICON_BOX] = {
 _Static_assert(sizeof icon_bits / sizeof icon_bits[0] == ICON_EDIT, "an icon without a picture");
 
 /*
+ * The USB trident of the disk mode: the round foot at the left, the arrow at the right, the square prong
+ * above and the round one below. Drawn like the icons above, a bit a pixel, but it is wider than 16 pixels,
+ * so it goes out through lcd_image().
+ *
+ *                                                     ###########
+ *                                                     ###########
+ *                                                     ###########
+ *                                      ##########################
+ *                                     ###########################
+ *                                    ############################
+ *                                   #############################
+ *                                  ##############################                   #
+ *                                 #######             ###########                   ##
+ *      ###                       #######              ###########                   ####
+ *    #######                    #######               ###########                   #####
+ *   #########                  #######                                              #######
+ *  ###########                #######                                               #########
+ *  ###########################################################################################
+ * ##############################################################################################
+ * ################################################################################################
+ * ##############################################################################################
+ *  ###########################################################################################
+ *  ###########                                  #######                             #########
+ *   #########                                    #######                            #######
+ *    #######                                      #######             ###           #####
+ *      ###                                         #######          #######         ####
+ *                                                   #######        #########        ##
+ *                                                    #######################        #
+ *                                                     #######################
+ *                                                      ######################
+ *                                                       #####################
+ *                                                        ###################
+ *                                                                  #########
+ *                                                                   #######
+ *                                                                     ###
+ */
+#define USB_W               96u
+#define USB_H               31u
+static const uint8_t usb_bits[USB_H * (USB_W / 8u)] = {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x7F, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x7F, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x7F, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xE0, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xF0, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xF8, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xFC, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xFE, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x04, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x7F, 0x00, 0xF0, 0x7F, 0x00, 0x00, 0x0C, 0x00,
+    0xE0, 0x00, 0x00, 0x80, 0x3F, 0x00, 0xF0, 0x7F, 0x00, 0x00, 0x3C, 0x00,
+    0xF8, 0x03, 0x00, 0xC0, 0x1F, 0x00, 0xF0, 0x7F, 0x00, 0x00, 0x7C, 0x00,
+    0xFC, 0x07, 0x00, 0xE0, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x01,
+    0xFE, 0x0F, 0x00, 0xF0, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x07,
+    0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F,
+    0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F,
+    0xFE, 0x0F, 0x00, 0x00, 0x00, 0xC0, 0x1F, 0x00, 0x00, 0x00, 0xFC, 0x07,
+    0xFC, 0x07, 0x00, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0xFC, 0x01,
+    0xF8, 0x03, 0x00, 0x00, 0x00, 0x00, 0x7F, 0x00, 0x70, 0x00, 0x7C, 0x00,
+    0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFE, 0x00, 0xFC, 0x01, 0x3C, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x01, 0xFE, 0x03, 0x0C, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0xFF, 0xFF, 0x03, 0x04, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0xFF, 0xFF, 0x07, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE0, 0xFF, 0xFF, 0x07, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0xFF, 0xFF, 0x07, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0x03, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFE, 0x03, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x01, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00,
+};
+
+/*
  * docs/UI.md 6: what the four presses do on this screen, ICON_NONE where a press does nothing. The order is the
  * order of the columns across the screen: left tap, left hold, right hold, right tap.
  */
@@ -325,17 +398,21 @@ static void labels(const struct screen *s, uint8_t out[4])
     case SCREEN_LIST:
         out[0] = ICON_UP;                                   /* manual heating and settings: never fewer than two rows */
         out[3] = ICON_DOWN;
-        if (s->sel == 0) {                                  /* row 0 is manual heating: the hold opens its setpoint */
-            out[1] = ICON_SET;
-        } else if (s->sel == (int)s->n_rows - 1) {          /* the last row is the settings: the hold opens them */
-            out[1] = ICON_GEAR;
-        } else if (s->sel > 0 && !s->rows[s->sel].bad) {
-            out[1] = ICON_STEPS;
+        if (s->sel == (int)s->n_rows - 1) {                 /* the last row is the settings: the right hold opens them,
+                                                               as the right hold of a settings row opens its value */
+            out[2] = ICON_GEAR;
+        } else {
+            if (s->sel == 0) {                              /* row 0 is manual heating: the left hold opens its setpoint */
+                out[1] = ICON_SET;
+            } else if (!s->rows[s->sel].bad) {
+                out[1] = ICON_STEPS;
+            }
+            out[2] = start;
         }
-        out[2] = start;
         break;
     case SCREEN_SETTINGS:
-        if (s->editing) {                                   /* the taps change the value, either hold is done */
+        if (s->editing) {                                   /* the taps change it, the right hold keeps it and the
+                                                               left hold puts back what the row held */
             out[0] = ICON_COLDER;
             out[1] = ICON_BACK;
             out[2] = ICON_DONE;
@@ -363,11 +440,12 @@ static void labels(const struct screen *s, uint8_t out[4])
         out[2] = s->running ? ICON_STOP : start;
         break;
     case SCREEN_RUN:
-        out[0] = ICON_STEPS;
+        out[1] = ICON_STEPS;
         out[2] = ICON_STOP;
         break;
     case SCREEN_END:
-        out[0] = ICON_BACK;                                 /* any tap goes back to the list */
+        out[0] = ICON_BACK;                                 /* the left hold goes back, and so does any tap */
+        out[1] = ICON_BACK;
         out[3] = ICON_BACK;
         break;
     }
@@ -521,6 +599,19 @@ static void field_rows(const struct screen *s)
     lcd_fill(FIELD_X, ZONE_Y + SCREEN_ROWS_SEEN * ROW_H, FIELD_W, ZONE_H - SCREEN_ROWS_SEEN * ROW_H, LCD_BLACK);
 }
 
+/* The field of the disk mode: the USB trident in the middle of it, the rest of the field black. */
+static void field_usb(void)
+{
+    unsigned x = FIELD_X + (FIELD_W - USB_W) / 2u;
+    unsigned y = ZONE_Y + (ZONE_H - USB_H) / 2u;
+
+    lcd_fill(FIELD_X, ZONE_Y, FIELD_W, y - ZONE_Y, LCD_BLACK);
+    lcd_fill(FIELD_X, y + USB_H, FIELD_W, ZONE_Y + ZONE_H - (y + USB_H), LCD_BLACK);
+    lcd_fill(FIELD_X, y, x - FIELD_X, USB_H, LCD_BLACK);
+    lcd_fill(x + USB_W, y, FIELD_X + FIELD_W - (x + USB_W), USB_H, LCD_BLACK);
+    lcd_image(x, y, USB_W, USB_H, usb_bits, LCD_WHITE, LCD_BLACK);
+}
+
 void screen_draw(const struct screen *s)
 {
     uint8_t label[4];
@@ -534,7 +625,7 @@ void screen_draw(const struct screen *s)
     if (s->id == SCREEN_LIST || s->id == SCREEN_STEPS || s->id == SCREEN_SETTINGS) {
         field_rows(s);
     } else if (s->id == SCREEN_DISK) {
-        lcd_fill(FIELD_X, ZONE_Y, FIELD_W, ZONE_H, LCD_BLACK);     /* only the two bars: nothing in the field */
+        field_usb();
     } else if (s->chart != 0) {
         field_big(s, CHART_Y - BIG_Y);
         field_chart(s->chart);

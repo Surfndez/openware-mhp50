@@ -23,6 +23,8 @@
 #include "heater.h"
 #include "log.h"
 #include "module.h"
+#include "pd.h"
+#include "settings.h"
 #include "tilt.h"
 
 #define TICK_MS             2u              /* the stock's task runs every 1.875 ms */
@@ -86,6 +88,7 @@ struct regulator {
 
     uint32_t check_ms;
     uint8_t bad_r, pc5_high, low_vin, body_hot; /* 0x20000993, 0x20000996, 0x20000994, 0x20000995 */
+    uint8_t no_power;                       /* ours: checks in a row with an input that cannot heat */
 };
 
 static struct regulator reg;
@@ -100,14 +103,18 @@ static int16_t boost_limit(int16_t target_dc)
 enum regulator_fault regulator_start(uint8_t subtype, uint32_t now_ms)
 {
     uint32_t vin = heater_vin_mv();
+    uint32_t pd_mv = 0, pd_ma = 0;
+    bool pd_live = pd_contract(&pd_mv, &pd_ma);
     int16_t xyz[3];
     uint16_t r;
 
-    if (heater_source() != SOURCE_DC || vin < REGULATOR_VIN_MIN_MV) {
-        log_printf("heat refused: source %u, VIN %lu mV\n", heater_source(), (unsigned long)vin);
+    if (!heater_input_can_heat() || vin < REGULATOR_VIN_MIN_MV) {
+        log_printf("heat refused: source %u, VIN %lu mV, PD contract %s, %lu mV\n", heater_source(),
+                   (unsigned long)vin, pd_live ? "yes" : "no", (unsigned long)pd_mv);
         return REGULATOR_LOW_VOLTAGE;
     }
-    if (!tilt_read(xyz)) {
+    /* With the tilt setting off the plate heats whatever the accelerometer says, or whether it answers at all. */
+    if (settings_get(SETTING_TILT) != 0 && !tilt_read(xyz)) {
         log_printf("heat refused: the tilt sensor does not answer\n");
         return REGULATOR_NO_TILT;
     }
@@ -319,7 +326,7 @@ enum regulator_fault regulator_check(uint32_t now_ms)
         log_printf("reg: VIN %lu mV below 4500, heater off\n", (unsigned long)vin);
         return REGULATOR_LOW_VOLTAGE;
     }
-    tilt = tilt_check();
+    tilt = settings_get(SETTING_TILT) != 0 ? tilt_check() : TILT_OK;
     r = heater_resistance();
     if (r >= R_OK_MIN_COHM && r <= R_OK_MAX_COHM) {
         reg.bad_r = 0;
@@ -342,6 +349,20 @@ enum regulator_fault regulator_check(uint32_t now_ms)
     } else if (reg.low_vin == 0) {
         reg.low_vin = 1;
     } else {
+        low = true;
+    }
+    /*
+     * The input itself can stop being able to heat while VBUS still stands: a PD contract lost mid-run leaves the
+     * charger at its voltage, and the heater would quietly get a limit of zero watts while the screen says the run
+     * goes on. Four checks in a row, which is 800 ms, so that a charger renegotiating its profile - up to
+     * tPSTransition, 550 ms, with no contract in the meantime - does not stop the run.
+     */
+    if (heater_input_can_heat()) {
+        reg.no_power = 0;
+    } else if (reg.no_power < 3u) {
+        reg.no_power++;
+    } else {
+        log_printf("reg: the input cannot heat any more, source %u\n", heater_source());
         low = true;
     }
     if (module_ntc_dc(adc_read_avg5(ADC_CH_PA3)) <= BODY_HOT_DC) {

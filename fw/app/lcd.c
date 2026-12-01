@@ -63,7 +63,9 @@ static const uint8_t init_sequence[] = {
  * the last four XOR 0x69; the field key is the first two bytes XOR 0x90, and the revision string is the five bytes
  * from 0x18 XOR the key's byte. The XOR bytes are the bootloader's keys put through xkey().
  */
+#ifndef ID_BLOCK_ADDR                       /* a host build (tools/proto) points it at a buffer of its own */
 #define ID_BLOCK_ADDR       0x08002A00u
+#endif
 #define ID_BLOCK_LEN        0x26u
 #define ID_CRC_OFFSET       0x22u
 #define ID_REV_OFFSET       0x18u
@@ -447,6 +449,29 @@ void lcd_bits(unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *ro
         for (unsigned r = 0; r < n; r++) {
             for (unsigned i = 0; i < w; i++) {
                 band[r * w + i] = (rows[r0 + r] & (uint16_t)(1u << i)) != 0 ? fg : bg;
+            }
+        }
+        band_out(x, y + r0, w, n);
+    }
+}
+
+void lcd_image(unsigned x, unsigned y, unsigned w, unsigned h, const uint8_t *bits, uint16_t fg, uint16_t bg)
+{
+    unsigned stride = (w + 7u) / 8u;
+    unsigned per;
+
+    if (w == 0u || x + w > LCD_WIDTH || y + h > LCD_HEIGHT) {
+        return;
+    }
+    per = band_rows(w);
+    for (unsigned r0 = 0; r0 < h; r0 += per) {
+        unsigned n = h - r0 < per ? h - r0 : per;
+
+        for (unsigned r = 0; r < n; r++) {
+            const uint8_t *row = &bits[(r0 + r) * stride];
+
+            for (unsigned i = 0; i < w; i++) {
+                band[r * w + i] = (row[i / 8u] & (uint8_t)(1u << (i % 8u))) != 0 ? fg : bg;
             }
         }
         band_out(x, y + r0, w, n);

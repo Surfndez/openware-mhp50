@@ -210,7 +210,7 @@ static unsigned rejected;               /* the position Reject answered since th
 static struct pd_choice req;            /* the one asked for */
 static uint32_t req_ms;                 /* its GoodCRC */
 static unsigned contract_pos;           /* 0: no contract known */
-static uint32_t contract_ma;
+static uint32_t contract_mv, contract_ma;
 static bool soft_reset_done;            /* our Soft_Reset went out since the last caps */
 static uint8_t hv_fails;                /* transitions above 5 V that got no PS_RDY */
 static uint32_t longest_us;             /* the longest service since the start */
@@ -315,6 +315,7 @@ static void no_pd(void)
         timer(BC_POLL_MS);              /* a source without PD: its BC_LVL followed (on_timeout()) */
     }
     contract_pos = 0;
+    contract_mv = 0;
     contract_ma = 0;
     event(EV_SOFT_RESET_FAILED, 0, 0, longest_us);
 }
@@ -412,6 +413,7 @@ static void hard_reset(void)
     rx_id = -1;
     soft_reset_done = false;
     contract_pos = 0;
+    contract_mv = 0;
     contract_ma = 0;
     event(EV_HARD_RESET, 0, 0, 0);
     state = S_WAIT_CAPS;
@@ -478,6 +480,7 @@ static void rx_control(unsigned type)
     case PD_CTRL_PS_RDY:
         if (state == S_WAIT_PS_RDY) {
             contract_pos = req.pos;
+            contract_mv = req.mv;
             contract_ma = req.ma;
             state = S_READY;
             timer_on = false;
@@ -627,6 +630,7 @@ static void search_again(void)
     req.pos = 0;
     req.mv = req.ma = 0;
     contract_pos = 0;
+    contract_mv = 0;
     contract_ma = 0;
     soft_reset_done = false;
     hv_fails = 0;
@@ -973,4 +977,21 @@ void pd_poll(void)
         log_printf("pd: %lu events lost\n", lost - lost_seen);
         lost_seen = lost;
     }
+}
+
+bool pd_contract(uint32_t *mv, uint32_t *ma)
+{
+    uint32_t primask;
+    bool live;
+
+    /* The tick rewrites state, req and contract_*: read them with it masked, so never half of an update. PRIMASK is
+     * saved rather than enabled outright, so that a caller inside an interrupt does not leave with it clear. */
+    __asm volatile ("mrs %0, primask\n\tcpsid i" : "=r" (primask) : : "memory");
+    live = state == S_READY && contract_pos != 0;
+    if (live) {
+        *mv = contract_mv;                  /* of the contract: a later Request overwrites req.mv */
+        *ma = contract_ma;
+    }
+    __asm volatile ("msr primask, %0" : : "r" (primask) : "memory");
+    return live;
 }

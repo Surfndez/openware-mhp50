@@ -270,6 +270,7 @@ static enum ui_mode mode = UI_HOLD;         /* of the run going, or of the one a
 static volatile enum ui_state state = UI_IDLE;      /* run_going() reads it in the USB interrupt */
 static volatile enum screen_id screen_now = SCREEN_LIST;    /* disk_mode() reads it in the USB interrupt */
 static int16_t hold_dc = HOLD_START_DC;
+static uint32_t pd_mv_seen, pd_ma_seen;     /* the contract the duty limit was worked out for */
 
 /* The list of docs/UI.md 5: row 0 is manual heating, the files of the disk follow and the settings come last, so
  * there are always two rows. */
@@ -281,6 +282,7 @@ static uint8_t steps_view;                  /* the first row of the steps page *
 static uint8_t settings_sel;                /* the setting the settings screen has selected */
 static uint8_t settings_view;               /* the first row of the settings page */
 static bool settings_editing;               /* its value is open: the taps change it */
+static int16_t settings_was;                /* what it held when it was opened: the left hold puts it back */
 static uint8_t followed_row = 0xFFu;        /* the row the steps page last moved to show: a tap may scroll away */
 
 static struct profile prof;                 /* the profile of the selected row, or of the run going */
@@ -486,7 +488,7 @@ static const char *start_block(void)
     if (sensed.m.cls != MODULE_PLATE) {
         return "This tip cannot heat yet";
     }
-    if (sensed.source != SOURCE_DC) {
+    if (!heater_input_can_heat()) {                 /* USB-C without a PD contract of 8 V or more */
         return "USB power cannot heat";
     }
     if (sensed.vin_mv < REGULATOR_VIN_MIN_MV) {
@@ -629,7 +631,7 @@ static void start_run(void)
         setpoint_dc = PROFILE_SETPOINT_OFF;
         put_name(run_name, prof.name[0] != '\0' ? prof.name : sel_file()->name, sizeof run_name - 1u);
     }
-    /* The last checks, before the heater is armed: the DC jack at 8 V or more, the tilt sensor, R in idle. */
+    /* The last checks, before the heater is armed: an input that can heat at 8 V or more, the tilt sensor, R. */
     refusal = regulator_start(sensed.m.subtype, now);
     if (refusal != REGULATOR_OK) {
         put_name(notice, refusal_text[refusal], sizeof notice - 1u);
@@ -746,7 +748,8 @@ static void settings_change(int dir)
     settings_row(settings_sel);
 }
 
-/* A hold of the left button on the list: the setpoint of manual heating, the settings, or the steps of a program. */
+/* Opening the selected row of the list: the setpoint of manual heating, the steps of a program (both the left
+ * hold) or the settings (the right hold, which is what the settings row is for). */
 static void open_row(void)
 {
     if (sel_row == 0) {
@@ -772,9 +775,20 @@ static void press(uint8_t event)
         switch (event) {
         case BUTTON_A_SHORT: move_sel(&sel_row, &list_view, list_count(), -1); break;
         case BUTTON_B_SHORT: move_sel(&sel_row, &list_view, list_count(), 1); break;
-        case BUTTON_A_LONG:  open_row(); break;
+        case BUTTON_A_LONG:
+            if (!sel_settings()) {                      /* the settings are opened by the right hold instead */
+                open_row();
+            }
+            break;
         case BUTTON_B_LONG:
-            if (!sel_settings()) {                      /* nothing starts from the settings row */
+            /*
+             * The right hold is what does the thing the selected row is for: it starts manual heating and a program,
+             * and it opens the settings, the way it opens the value of a settings row. Nothing starts from the
+             * settings row.
+             */
+            if (sel_settings()) {
+                open_row();
+            } else {
                 start_run();
             }
             break;
@@ -797,26 +811,34 @@ static void press(uint8_t event)
                 move_sel(&settings_sel, &settings_view, SETTINGS_ROWS, 1);
             }
             break;
-        case BUTTON_A_LONG:                             /* editing: save and back to the list; else back to the list */
+        case BUTTON_A_LONG:
+            /*
+             * Back is one level and it keeps nothing: the value goes back to what the row held when it was opened,
+             * applied as every change is, and the flash page is not written. Only the right hold keeps a value.
+             */
             if (settings_editing) {
+                settings_set(settings_sel, settings_was);
+                settings_row(settings_sel);             /* the row shows the value: it goes back with it */
                 settings_editing = false;
-                settings_save();
+            } else {
+                go(SCREEN_LIST);
             }
-            go(SCREEN_LIST);
             break;
-        case BUTTON_B_LONG:                             /* editing: save and stay; else open the value or the disk */
+        case BUTTON_B_LONG:                             /* editing: keep it; else open the value or the disk */
             if (settings_editing) {
                 settings_editing = false;
                 settings_save();
             } else if (settings_sel == DISK_ROW) {
                 /*
                  * No check that nothing is heating: a run owns its screen, and none of the three a run can be
-                 * on leads here - the hold does nothing on SCREEN_MANUAL and SCREEN_RUN, and takes SCREEN_STEPS
-                 * back to the run (below). So the settings cannot be open while anything heats.
+                 * on leads here - the left hold does nothing on SCREEN_MANUAL, takes SCREEN_RUN to the steps of
+                 * the program and SCREEN_STEPS back to the run. So the settings cannot be open while anything
+                 * heats.
                  */
                 msc_present(true);
                 go(SCREEN_DISK);
             } else {
+                settings_was = settings_get(settings_sel);
                 settings_editing = true;
             }
             break;
@@ -869,27 +891,19 @@ static void press(uint8_t event)
         }
         break;
     case SCREEN_RUN:
-        if (event == BUTTON_A_SHORT) {
+        if (event == BUTTON_A_LONG) {                      /* looking at something is the left hold everywhere */
             go(SCREEN_STEPS);
         } else if (event == BUTTON_B_LONG) {
             end_run("Stopped by hand", 0, LCD_RED, false);
         }
         break;
     case SCREEN_END:
-        if (event == BUTTON_A_SHORT || event == BUTTON_B_SHORT) {
-            go(SCREEN_LIST);                               /* any tap goes home; the holds do nothing here */
+        /* Nothing here but leaving: the left hold goes back, as everywhere, and so does any tap, because the
+         * summary has nothing else for the two taps to do. */
+        if (event != BUTTON_B_LONG) {
+            go(SCREEN_LIST);
         }
         break;
-    }
-}
-
-/* One poll's events, each button event in its turn. */
-static void handle_events(uint8_t events)
-{
-    for (uint8_t bit = 1; bit <= BUTTON_B_LONG; bit = (uint8_t)(bit << 1)) {
-        if ((events & bit) != 0) {
-            press(bit);
-        }
     }
 }
 
@@ -1212,7 +1226,7 @@ static void build_screen(struct screen *s)
         s->editing = settings_editing;
         s->action = settings_sel == DISK_ROW;
         if (settings_editing) {
-            put_str(bar_msg, "Short presses change it");
+            put_str(bar_msg, "Right keeps, left undoes");
         }
         break;
     case SCREEN_DISK:
@@ -1320,7 +1334,7 @@ static void log_screen(const struct screen *s)
             p = put_name(p, s->rows[i].text, SCREEN_ROW_CHARS);
         }
     } else if (s->id == SCREEN_DISK) {
-        /* Its field is empty: a temperature here would be a number the glass does not show, and a line a second
+        /* Its field holds a picture, not a number: a temperature here would be a line a second
          * while the plate cools, which would push everything else out of the 1 KB log. */
     } else if (s->plate_known) {
         p = put_whole_c(put_str(p, " | "), s->plate_dc);
@@ -1409,17 +1423,34 @@ int main(void)
     usb_init(&usb_config);
     usb_irq_enable();
     for (;;) {
-        uint8_t events = buttons_take();
+        uint8_t event = buttons_take();
         enum ui_state state_before = state;
         enum screen_id screen_before = screen_now;
-        bool redraw_now = events != 0;
+        bool redraw_now = event != 0;
 
         iwdg_kick();
         usb_work();
         msc_work();
         pd_poll();
-        if (events != 0) {
-            handle_events(events);
+        /*
+         * A charger that renegotiates gives the plate another voltage and another power: the peak VIN the duty
+         * limit rests on belongs to the contract that is gone, so it is dropped and sampled again, and the limit
+         * comes out of the contract that is live now (heater.c, power_limit_w).
+         */
+        if (heater_source() == SOURCE_USB) {
+            uint32_t mv = 0, ma = 0;
+
+            pd_contract(&mv, &ma);
+            if (mv != pd_mv_seen || ma != pd_ma_seen) {
+                pd_mv_seen = mv;
+                pd_ma_seen = ma;
+                heater_forget_vin_peak();
+                heater_request_vin_sampling();
+            }
+        }
+        while (event != 0) {                        /* every press queued since the last pass, in its turn */
+            press(event);
+            event = buttons_take();
         }
         if (msc_blocks_written() != blocks_seen) {
             blocks_seen = msc_blocks_written();

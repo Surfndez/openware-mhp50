@@ -22,7 +22,7 @@ enum screen_id {
     SCREEN_RUN,                 /* a program running: the temperature of the plate and the chart */
     SCREEN_END,                 /* a run that finished or was stopped: the title says which */
     SCREEN_SETTINGS,            /* the settings, a row each, "name: value"; one of them may be open for editing */
-    SCREEN_DISK,                /* the disk mode: the computer has the volume, the field is empty, one press leaves */
+    SCREEN_DISK,                /* the disk mode: the computer has the volume, the field holds the USB sign */
 };
 
 #define SCREEN_CHART_COLS   128u /* one sample a pixel column of the chart (docs/UI.md 4) */

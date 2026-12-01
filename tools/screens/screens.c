@@ -279,12 +279,13 @@ static const struct screen_row list_rows[] = {
 static const struct screen_row list_rows_empty[] = { { "Manual heating", false }, { "Settings", false } };
 
 /*
- * The settings screen as main.c builds it: the five values with the defaults of fw/app/settings.c, each row the
+ * The settings screen as main.c builds it: the six values with the defaults of fw/app/settings.c, each row the
  * "name: value" main.c writes, then the row that enters the disk mode, which has no value.
  */
 static const struct screen_row settings_rows[] = {
     { "Backlight: 7", false }, { "Beep: on", false }, { "DC power: 90 W", false },
-    { "PD power: 0 W", false }, { "Tip offset: 0.0 C", false }, { "USB disk", false },
+    { "PD power: 0 W", false }, { "Tip offset: 0.0 C", false }, { "Tilt: on", false },
+    { "USB disk", false },
 };
 
 #define SETTINGS_ROWS   (sizeof settings_rows / sizeof settings_rows[0])
@@ -438,7 +439,7 @@ static void settings_edit(void)
     struct screen s = {
         .id = SCREEN_SETTINGS, .editing = true,
         .title = "Settings", .title_color = LCD_YELLOW,
-        .msg = "Short presses change it", .msg_color = LCD_WHITE,
+        .msg = "Right keeps, left undoes", .msg_color = LCD_WHITE,
         .rows = settings_rows, .n_rows = SETTINGS_ROWS, .view = 0, .sel = 1,
     };
 

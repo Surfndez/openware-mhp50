@@ -27,4 +27,11 @@ void pd_poll(void);
  */
 void pd_hold(bool on);
 
+/*
+ * True while a USB PD contract is alive (the sink is ready and a position was granted); then *mv and *ma are the
+ * contract's own voltage and current. From the main loop: the three are read with the tick masked, which is enough
+ * against the tick and not against an interrupt able to preempt it.
+ */
+bool pd_contract(uint32_t *mv, uint32_t *ma);
+
 #endif

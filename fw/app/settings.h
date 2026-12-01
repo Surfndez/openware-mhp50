@@ -9,8 +9,9 @@ enum setting {
     SETTING_BACKLIGHT,                      /* 1..9, step 1 */
     SETTING_BEEP,                           /* 0..1 */
     SETTING_DC_POWER_W,                     /* 36..150 W, the heater's limit on the DC jack */
-    SETTING_PD_POWER_W,                     /* 0..140 W, kept only: the firmware speaks USB PD but does not heat from it yet */
+    SETTING_PD_POWER_W,                     /* 0..140 W, limit on a USB PD contract, 0 = none of its own, the whole power of the contract */
     SETTING_TIP_OFFSET_DC,                  /* -200..200 in 0.1 C, step 5, added to the plate temperature */
+    SETTING_TILT,                           /* 0..1: off takes the tilt sensor out of the start checks and the run */
     SETTING_COUNT,
 };
 
@@ -26,7 +27,7 @@ int16_t settings_min(uint8_t s);
 int16_t settings_max(uint8_t s);
 int16_t settings_step(uint8_t s);
 
-/* "Backlight", "Beep", "DC power", "PD power", "Tip offset". */
+/* "Backlight", "Beep", "DC power", "PD power", "Tip offset", "Tilt". */
 const char *settings_name(uint8_t s);
 
 /* The value in words ("7", "on", "90 W", "-2.5 C"), at most 8 characters with the NUL; returns the end of the string. */
