@@ -45,7 +45,7 @@ CFLAGS := -mcpu=cortex-m3 -mthumb -Os -Wall -Wextra -ffreestanding -MMD -MP \
 LOADER_OBJ := $(addprefix $(BUILD)/loader/,startup.o system.o board.o usb.o flash.o main.o)
 APP_OBJ    := $(addprefix $(BUILD)/app/,startup.o system.o board.o usb.o log.o spi.o lcd.o fonts.o adc.o module.o \
                 fault.o profile.o msc.o disk.o runlog.o string.o ff.o ffunicode.o fan.o led.o buttons.o heater.o \
-                regulator.o i2c.o tilt.o pd.o screen.o chart.o flash.o settings.o main.o)
+                regulator.o i2c.o tilt.o pd.o pd_msg.o screen.o chart.o flash.o settings.o main.o)
 
 LOADER_HEX := $(BUILD)/loader/mhp50_loader.hex
 APP_HEX    := $(BUILD)/app/mhp50_app.hex
@@ -56,13 +56,14 @@ FORCE:
 
 .DEFAULT_GOAL := help
 
-.PHONY: help loader app fonts screens miniware install stock bench-env flash info log log-follow fault press dump clean FORCE
+.PHONY: help loader app fonts screens pdtest miniware install stock bench-env flash info log log-follow fault press dump clean FORCE
 
 help:
 	@echo "make loader     build $(LOADER_HEX): the loader (flash 0x08010000-0x08011FFF), in the form of the stock Miniware hex"
 	@echo "make app        build $(APP_HEX): the application (flash 0x08012000-0x08052FFF)"
 	@echo "make fonts      regenerate fw/app/fonts.c and fonts.h from vendor/fonts/"
 	@echo "make screens    draw the screens with the firmware's own drawing code into $(BUILD)/screens/*.png"
+	@echo "make pdtest     build and run the host test of the USB PD message layer (fw/app/pd_msg.c)"
 	@echo "make miniware   download the stock Miniware firmware into vendor/miniware/ (make stock fetches the V3.02 zip itself)"
 	@echo "make clean      remove build output"
 	@echo "BENCH_HOST=user@host runs the targets below on that host over ssh; empty (default): on this computer. Put it in local.mk"
@@ -102,6 +103,14 @@ screens: $(SCREENS_SRC) tools/screens/ch32f20x.h tools/screens/png.py
 	for f in $(SCREENS_DIR)/*-4x.png; do \
 	    case $$f in *big_font*) continue;; esac; \
 	    cp $$f docs/screens/$$(basename $$f -4x.png).png; done
+
+# The USB PD message layer on this computer: fw/app/pd_msg.c is pure, so the test builds it with the host compiler.
+PDTEST_DIR   := $(BUILD)/pdtest
+
+pdtest: tools/pdtest/pd_msg_test.c fw/app/pd_msg.c fw/app/pd_msg.h
+	mkdir -p $(PDTEST_DIR)
+	$(HOSTCC) -std=c11 -O1 -Wall -Wextra -Ifw/app tools/pdtest/pd_msg_test.c fw/app/pd_msg.c -o $(PDTEST_DIR)/pd_msg_test
+	$(PDTEST_DIR)/pd_msg_test
 
 # Every image builds its own object files from its own directory and fw/common.
 define image_rules
