@@ -17,6 +17,7 @@
 #include "module.h"
 #include "adc.h"
 #include "board.h"
+#include "log.h"
 
 #define PIN_OW              12              /* PB12 */
 
@@ -287,6 +288,9 @@ static uint8_t adapter_classify(uint16_t code, uint8_t previous)
     return MODULE_NONE;
 }
 
+/* The last code adapter_detect() read on PA3: what the log shows when nothing in the socket is recognised. */
+static uint16_t adapter_code;
+
 /* module_detect_step, step 2: PB12 driven high (module_lines_mode(4)), then single conversions of PA3. */
 static uint8_t adapter_detect(void)
 {
@@ -302,6 +306,7 @@ static uint8_t adapter_detect(void)
     for (unsigned i = 0; i < ADAPTER_READS; i++) {
         uint16_t code = adc_read(ADC_CH_PA3);
 
+        adapter_code = code;
         if (code >= ADAPTER_CODE_MAX) {
             continue;
         }
@@ -329,6 +334,30 @@ void module_init(void)
     gpio_cfg(GPIOB, PIN_OW, GPIO_OUT_OD);
 }
 
+/*
+ * A line of the log whenever what is in the socket changes, the empty socket included: over USB the log is the only
+ * way to see which module the plate thinks it has, and a module that does not identify is told from an empty socket
+ * only by the code adapter_detect() judged it by.
+ */
+static void log_module(const struct module *m)
+{
+    static uint8_t said_cls = 0xFFu;
+    static uint8_t said_subtype;
+
+    if (m->cls == said_cls && m->subtype == said_subtype) {
+        return;
+    }
+    said_cls = m->cls;
+    said_subtype = m->subtype;
+    if (m->cls == MODULE_PLATE) {
+        log_printf("module: plate %s\n", m->name_valid ? m->name : "with no name");
+    } else if (m->cls != MODULE_NONE) {
+        log_printf("module: %s\n", module_adapter_name(m->cls));
+    } else {
+        log_printf("module: none, PA3 %u with PB12 high\n", (unsigned)adapter_code);
+    }
+}
+
 void module_detect(struct module *m)
 {
     m->cls = MODULE_NONE;
@@ -340,18 +369,16 @@ void module_detect(struct module *m)
     gpio_cfg(GPIOB, PIN_OW, GPIO_OUT_OD);
     if (!ow_reset()) {
         m->cls = adapter_detect();
-        return;
-    }
-    m->cls = MODULE_PLATE;
-    m->name_valid = plate_read_name(m->name);
-    if (!m->name_valid) {
-        return;
-    }
-    for (uint8_t s = PLATE_BS50; s <= PLATE_CP50; s++) {
-        if (str_eq(plate_names[s], m->name)) {
-            m->subtype = s;
+    } else {
+        m->cls = MODULE_PLATE;
+        m->name_valid = plate_read_name(m->name);
+        for (uint8_t s = PLATE_BS50; m->name_valid && s <= PLATE_CP50; s++) {
+            if (str_eq(plate_names[s], m->name)) {
+                m->subtype = s;
+            }
         }
     }
+    log_module(m);
 }
 
 const char *module_adapter_name(uint8_t cls)

@@ -20,7 +20,7 @@ run the client on this computer, or over ssh on the machine the plate is plugged
 `BENCH_HOST = user@host`. Check `local.mk` first - a plate on another host answers nothing locally.
 
 ```
-make info                      # what is running: loader or application, image id, module in the socket
+make info                      # what is running: loader or application, image id
 make log                       # the text log of the plate, newest last
 make log-follow                # the same, following
 make press BUTTON=a LONG=1     # press a button: a is the left one, b the right
@@ -45,7 +45,8 @@ each one shows and what the four presses do are in `docs/UI.md`; the pictures th
 code (`make screens`), so they match what the glass shows.
 
 The regulator writes a line a period (`reg: T 129.8 set 130.6 ...`), the sensors every 10 s, the accelerometer every
-10 s. The RAM log is a 1 KB ring - about six seconds of a heating run - so for anything longer use `log -f` while it
+10 s, and `module: ...` whenever what is in the socket changes - the log is the only place the identified module
+shows, `info` does not carry it. The RAM log is a 1 KB ring - about six seconds of a heating run - so for anything longer use `log -f` while it
 happens, or take `RUNLOG.TXT` off the disk afterwards.
 
 ## The disk
