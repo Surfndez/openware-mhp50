@@ -45,7 +45,7 @@ CFLAGS := -mcpu=cortex-m3 -mthumb -Os -Wall -Wextra -ffreestanding -MMD -MP \
 LOADER_OBJ := $(addprefix $(BUILD)/loader/,startup.o system.o board.o usb.o flash.o main.o)
 APP_OBJ    := $(addprefix $(BUILD)/app/,startup.o system.o board.o usb.o log.o spi.o lcd.o fonts.o adc.o module.o \
                 fault.o profile.o msc.o disk.o runlog.o string.o ff.o ffunicode.o fan.o led.o buttons.o heater.o \
-                regulator.o tilt.o screen.o chart.o flash.o settings.o main.o)
+                regulator.o i2c.o tilt.o pd.o screen.o chart.o flash.o settings.o main.o)
 
 LOADER_HEX := $(BUILD)/loader/mhp50_loader.hex
 APP_HEX    := $(BUILD)/app/mhp50_app.hex

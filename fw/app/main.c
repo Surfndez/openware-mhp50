@@ -56,6 +56,7 @@
 #include "mhp50.h"
 #include "module.h"
 #include "msc.h"
+#include "pd.h"
 #include "profile.h"
 #include "regulator.h"
 #include "runlog.h"
@@ -1342,6 +1343,7 @@ int main(void)
     heater_init();
     settings_load();
     tilt_init();
+    pd_init();
     module_init();
     led_init();
     fan_init(ticks_ms);
