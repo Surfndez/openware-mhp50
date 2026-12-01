@@ -4,17 +4,40 @@
 <meta charset="utf-8">
 <title>MHP50 screen prototype</title>
 <style>
-  body { background:#1e1e1e; color:#bbb; margin:0; padding:24px; display:flex; flex-direction:column;
+  body { background:#0c0d0f; color:#bbb; margin:0; padding:24px; display:flex; flex-direction:column;
          align-items:center; gap:20px; font:14px ui-monospace, Menlo, Consolas, "Courier New", monospace; }
-  #row { display:flex; align-items:center; gap:26px; }
-  #bezel { padding:14px; background:#0c0c0c; border-radius:8px; }
-  #lcd { display:block; width:640px; height:320px; background:#000; }
-  .btn { width:96px; height:170px; border-radius:16px; background:#3a3a3a; border:3px solid #5a5a5a;
-         position:relative; overflow:hidden; cursor:pointer; touch-action:none; user-select:none; }
-  .btn.down { background:#4a4a4a; border-color:#9a9a9a; }
-  .btn .fill { position:absolute; left:0; right:0; bottom:0; height:0; background:#2a8ad6; opacity:.85; }
-  .btn.fired { border-color:#4cd964; }
-  .btn.fired .fill { background:#4cd964; }
+  /* The plate itself, drawn at the size of the screen magnified four times: the body is a fixed
+     1312 x 1310 box and everything inside it sits at its own pixel (same drawing as tools/proto/shell.html). */
+  #row { position:relative; width:1312px; height:1310px; }
+  .shell { position:absolute; left:0; top:0; display:block; }
+  #lcd { position:absolute; left:336px; top:754px; width:640px; height:320px; background:#000;
+         image-rendering:pixelated; }
+  /* The light bar of the RGB LED: dark glass, since the prototype does not run M150. */
+  .led { position:absolute; left:471px; top:630px; width:370px; height:44px;
+         border-radius:10px 10px 22px 22px;
+         background:linear-gradient(#20242a, #101317 45%, #0a0c0f);
+         box-shadow:inset 0 2px 0 rgba(255,255,255,.1), inset 0 -10px 14px rgba(0,0,0,.6); }
+  /* The two keys: light metal, three ribs each, sunk into the silver panel beside the screen. */
+  .btn { position:absolute; top:757px; width:166px; height:300px; border-radius:22px;
+         overflow:hidden; cursor:pointer; touch-action:none; user-select:none;
+         background:linear-gradient(#d6dadd, #b6bbc0 16%, #989da3 56%, #7a7f85 88%, #686d72);
+         box-shadow:0 7px 14px rgba(0,0,0,.6), 0 2px 0 rgba(0,0,0,.5),
+                    inset 0 2px 0 rgba(255,255,255,.6), inset 0 -4px 7px rgba(0,0,0,.3); }
+  #bl { left:60px; }
+  #br { left:1086px; }
+  .btn .rib { position:absolute; left:26px; width:114px; height:22px; border-radius:11px;
+              background:linear-gradient(#3c4044, #6c7177);
+              box-shadow:inset 0 2px 3px rgba(0,0,0,.65), 0 2px 0 rgba(255,255,255,.5); }
+  .btn .rib:nth-of-type(1) { top:40px; }
+  .btn .rib:nth-of-type(2) { top:104px; }
+  .btn .rib:nth-of-type(3) { top:168px; }
+  .btn.down { transform:translateY(5px);
+         background:linear-gradient(#c8ccd0, #a8adb2 16%, #8b9096 56%, #71767c 88%, #61666b);
+         box-shadow:0 2px 5px rgba(0,0,0,.6), inset 0 3px 6px rgba(0,0,0,.4),
+                    inset 0 -1px 0 rgba(255,255,255,.3); }
+  /* How long the key has been held: the fill rises, and turns green once the long press has fired. */
+  .btn .fill { position:absolute; left:0; right:0; bottom:0; height:0; background:#2a8ad6; opacity:.5; }
+  .btn.fired .fill { background:#4cd964; opacity:.6; }
   .ctl { display:flex; gap:34px; align-items:center; flex-wrap:wrap; justify-content:center; }
   .ctl label { margin-right:8px; cursor:pointer; }
   .ctl span.k { color:#777; margin-right:10px; }
@@ -23,9 +46,141 @@
 </head>
 <body>
 <div id="row">
-  <div class="btn" id="bl"><div class="fill"></div></div>
-  <div id="bezel"><canvas id="lcd" width="640" height="320"></canvas></div>
-  <div class="btn" id="br"><div class="fill"></div></div>
+  <svg class="shell" width="1312" height="1310" viewBox="0 0 1312 1310" aria-hidden="true">
+    <defs>
+      <linearGradient id="g-plate" x1="0" y1="0" x2="0" y2="320" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#303337"/><stop offset=".45" stop-color="#26292c"/>
+        <stop offset="1" stop-color="#1b1d20"/>
+      </linearGradient>
+      <linearGradient id="g-plate-side" x1="0" y1="320" x2="0" y2="392" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#191b1e"/><stop offset=".5" stop-color="#0a0b0c"/>
+        <stop offset="1" stop-color="#111214"/>
+      </linearGradient>
+      <linearGradient id="g-top" x1="0" y1="392" x2="0" y2="496" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#1c1e21"/><stop offset=".55" stop-color="#282b2f"/>
+        <stop offset="1" stop-color="#383c41"/>
+      </linearGradient>
+      <linearGradient id="g-body" x1="0" y1="496" x2="0" y2="684" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#43474d"/><stop offset=".22" stop-color="#2e3236"/>
+        <stop offset=".75" stop-color="#232629"/><stop offset="1" stop-color="#191b1d"/>
+      </linearGradient>
+      <linearGradient id="g-panel" x1="0" y1="684" x2="0" y2="1104" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#c6cacd"/><stop offset=".09" stop-color="#a5aaaf"/>
+        <stop offset=".58" stop-color="#8d9298"/><stop offset="1" stop-color="#6e7378"/>
+      </linearGradient>
+      <linearGradient id="g-base" x1="0" y1="1104" x2="0" y2="1284" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#1a1c1e"/><stop offset=".5" stop-color="#0e0f11"/>
+        <stop offset="1" stop-color="#08090a"/>
+      </linearGradient>
+      <linearGradient id="g-rail" x1="0" y1="400" x2="0" y2="414" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#5b6167"/><stop offset=".45" stop-color="#33373b"/>
+        <stop offset="1" stop-color="#1c1e21"/>
+      </linearGradient>
+      <radialGradient id="g-hot" cx=".5" cy=".5" r=".6">
+        <stop offset="0" stop-color="#ffb04a"/><stop offset=".45" stop-color="#ff6a12" stop-opacity=".82"/>
+        <stop offset="1" stop-color="#b32a02" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="g-ground" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#000" stop-opacity=".65"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+
+    <ellipse cx="656" cy="1290" rx="600" ry="20" fill="url(#g-ground)"/>
+
+    <!-- The plate that lies on top, seen from in front and a little above: its surface, which is where the
+         heat shows, and the edge of the slab under it. -->
+    <path d="M152 16 Q146 0 168 0 H1144 Q1166 0 1160 16 L1252 306 Q1258 320 1240 320 H72 Q54 320 60 306 Z"
+          fill="url(#g-plate)"/>
+    <polygon id="heat" points="180,22 1132,22 1230,306 82,306" fill="url(#g-hot)" opacity="0"/>
+    <path d="M56 320 H1256 V378 Q1256 392 1240 392 H72 Q56 392 56 378 Z" fill="url(#g-plate-side)"/>
+    <path d="M58 321 H1254" stroke="#6f767d" stroke-opacity=".3" stroke-width="2"/>
+
+    <!-- The top of the body around the plate, and the well the frame of the plate sits in: two rails and
+         four crossed braces, as the milled frame has. -->
+    <rect x="16" y="392" width="1280" height="110" rx="10" fill="url(#g-top)"/>
+    <rect x="130" y="392" width="1052" height="112" fill="#060708"/>
+    <g id="lattice">
+      <rect x="152" y="400" width="1008" height="13" rx="3" fill="url(#g-rail)"/>
+      <rect x="152" y="474" width="1008" height="14" rx="3" fill="#232629"/>
+      <rect x="152" y="474" width="1008" height="3" fill="#5e646a" fill-opacity=".45"/>
+      <g stroke="#000" stroke-opacity=".55" stroke-width="7" stroke-linecap="round" transform="translate(0,4)">
+        <line x1="190" y1="474" x2="423" y2="414"/>
+        <line x1="190" y1="414" x2="423" y2="474"/>
+        <line x1="423" y1="474" x2="656" y2="414"/>
+        <line x1="423" y1="414" x2="656" y2="474"/>
+        <line x1="656" y1="474" x2="889" y2="414"/>
+        <line x1="656" y1="414" x2="889" y2="474"/>
+        <line x1="889" y1="474" x2="1122" y2="414"/>
+        <line x1="889" y1="414" x2="1122" y2="474"/>
+      </g>
+      <g stroke="#3a3e43" stroke-width="7" stroke-linecap="round">
+        <line x1="190" y1="474" x2="423" y2="414"/>
+        <line x1="190" y1="414" x2="423" y2="474"/>
+        <line x1="423" y1="474" x2="656" y2="414"/>
+        <line x1="423" y1="414" x2="656" y2="474"/>
+        <line x1="656" y1="474" x2="889" y2="414"/>
+        <line x1="656" y1="414" x2="889" y2="474"/>
+        <line x1="889" y1="474" x2="1122" y2="414"/>
+        <line x1="889" y1="414" x2="1122" y2="474"/>
+      </g>
+      <g stroke="#767c83" stroke-opacity=".55" stroke-width="2.5" stroke-linecap="round"
+         transform="translate(0,-2)">
+        <line x1="190" y1="474" x2="423" y2="414"/>
+        <line x1="190" y1="414" x2="423" y2="474"/>
+        <line x1="423" y1="474" x2="656" y2="414"/>
+        <line x1="423" y1="414" x2="656" y2="474"/>
+        <line x1="656" y1="474" x2="889" y2="414"/>
+        <line x1="656" y1="414" x2="889" y2="474"/>
+        <line x1="889" y1="474" x2="1122" y2="414"/>
+        <line x1="889" y1="414" x2="1122" y2="474"/>
+      </g>
+    </g>
+
+    <!-- The face of the body, and the slot the light bar sits in. -->
+    <rect x="16" y="496" width="1280" height="188" rx="12" fill="url(#g-body)"/>
+    <path d="M28 497 H1284" stroke="#b2b8be" stroke-opacity=".35" stroke-width="2.5"/>
+    <path d="M24 616 H1288" stroke="#9aa0a6" stroke-opacity=".18" stroke-width="2"/>
+    <rect x="28" y="620" width="1256" height="64" rx="10" fill="#0a0b0c"/>
+    <rect x="28.75" y="620.75" width="1254.5" height="62.5" rx="10" fill="none"
+          stroke="#5a6066" stroke-opacity=".3" stroke-width="1.5"/>
+
+    <!-- The silver panel, with the two keys and the screen in it. -->
+    <rect x="0" y="684" width="1312" height="420" rx="48" fill="url(#g-panel)"/>
+    <path d="M44 686 H1268" stroke="#e2e6ea" stroke-opacity=".5" stroke-width="2.5"/>
+    <path d="M44 1102 H1268" stroke="#3e4246" stroke-opacity=".45" stroke-width="2.5"/>
+
+    <rect x="24" y="731" width="237" height="357" rx="44" fill="none" stroke="#6a6f74"
+          stroke-opacity=".55" stroke-width="2"/>
+    <rect x="34" y="741" width="217" height="337" rx="36" fill="#121416"/>
+    <rect x="1051" y="731" width="237" height="357" rx="44" fill="none" stroke="#6a6f74"
+          stroke-opacity=".55" stroke-width="2"/>
+    <rect x="1061" y="741" width="217" height="337" rx="36" fill="#121416"/>
+
+    <!-- The window of the screen: the glass of the canvas sits in the middle of it. -->
+    <rect x="260" y="741" width="792" height="350" rx="10" fill="#08090a"/>
+    <rect x="260.75" y="741.75" width="790.5" height="348.5" rx="10" fill="none"
+          stroke="#5a6066" stroke-opacity=".4" stroke-width="1.5"/>
+    <rect x="334" y="754" width="644" height="324" rx="2" fill="#000"/>
+
+    <!-- The black band along the bottom, with the hot-surface mark and the name of the plate. -->
+    <path d="M18 1104 H1294 V1258 Q1294 1284 1268 1284 H44 Q18 1284 18 1258 Z" fill="url(#g-base)"/>
+    <path d="M30 1105 H1282" stroke="#7a7f85" stroke-opacity=".3" stroke-width="2"/>
+    <g stroke="#848a91" stroke-opacity=".8" stroke-width="4" fill="none"
+       stroke-linejoin="round" stroke-linecap="round">
+      <path d="M322 1164 L356 1222 H288 Z"/>
+      <path d="M306 1213 H338"/>
+      <path d="M310 1204 q4 -6 0 -12 q-4 -6 0 -12"/>
+      <path d="M322 1204 q4 -6 0 -12 q-4 -6 0 -12"/>
+      <path d="M334 1204 q4 -6 0 -12 q-4 -6 0 -12"/>
+    </g>
+    <text x="1032" y="1212" text-anchor="middle" fill="#8f949a" fill-opacity=".75"
+          font-family="ui-sans-serif, system-ui, Helvetica, Arial, sans-serif"
+          font-size="52" font-weight="500" letter-spacing="2">MHP50</text>
+  </svg>
+  <div class="led"></div>
+  <canvas id="lcd" width="640" height="320"></canvas>
+  <div class="btn" id="bl"><span class="rib"></span><span class="rib"></span><span class="rib"></span><div class="fill"></div></div>
+  <div class="btn" id="br"><span class="rib"></span><span class="rib"></span><span class="rib"></span><div class="fill"></div></div>
 </div>
 <div class="ctl">
   <div><span class="k">time</span>

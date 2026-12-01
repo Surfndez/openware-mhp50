@@ -1,5 +1,5 @@
 /*
- * The plate's interface in a browser: make proto.
+ * The plate's interface in a browser: make emulator.
  *
  * emcc builds the firmware's own interface for WebAssembly -- fw/app/main.c (what each press does and every word on
  * the glass), fw/app/screen.c and fw/app/lcd.c (the drawing), fw/app/fonts.c, fw/app/chart.c, fw/app/profile.c and

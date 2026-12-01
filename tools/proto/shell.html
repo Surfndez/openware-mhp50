@@ -2,16 +2,18 @@
 <!--
   The page of the emulator (docs/emulator/index.html): emcc puts the firmware, built for WebAssembly, into
   {{{ SCRIPT }}} at the end, and this page is the plate around it -- a drawing of the body, the glass, the light bar
-  and the two buttons, nothing of the interface itself. The body is drawn here in SVG and CSS, after a photograph
-  of the plate; no picture is fetched and nothing is loaded from anywhere, so the whole page is one file that opens
-  from a disk as well as from a web server.
+  and the two keys, nothing of the interface itself. The body is drawn here in SVG and CSS, after a photograph of
+  the plate: the plate on its frame on top, the dark body with the light bar under it, the silver panel with the
+  two keys at the sides of the screen, and the black band with the name along the bottom. No picture is fetched
+  and nothing is loaded from anywhere, so the whole page is one file that opens from a disk as well as from a
+  web server.
 
   The glass is a canvas of 160 x 80 pixels shown four times over, pixel for pixel, out of the frame buffer the
-  firmware pushes to its panel. The buttons are the ones on the sides of the body, A at the left and B at the
-  right, each at the edge of the screen whose icon column the firmware draws for it; the
-  page only says which one is down and the firmware itself times the tap and the hold (tools/proto/proto.c). The
-  light bar above the screen shows the colour the firmware holds on the RGB LED, and the heating plate warms with
-  the temperature the model of the plate has reached.
+  firmware pushes to its panel. The keys are the ones beside the screen, A at the left and B at the right, each at
+  the edge of the screen whose icon column the firmware draws for it; the page only says which one is down and the
+  firmware itself times the tap and the hold (tools/proto/proto.c). The light bar over the panel shows the colour
+  the firmware holds on the RGB LED, and the plate on top warms with the temperature the model of the plate has
+  reached.
 -->
 <html lang="en">
 <head>
@@ -24,48 +26,48 @@
   body { margin: 0; padding: 28px 16px 48px;
          color: #9aa0a6; font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
          -webkit-text-size-adjust: 100%; }
-  main { max-width: 1040px; margin: 0 auto; }
+  main { max-width: 1312px; margin: 0 auto; }
 
   h1 { margin: 0 0 22px; font-size: 17px; font-weight: 600; letter-spacing: .02em; color: #d6dade; }
   h1 span { color: #6f757b; font-weight: 400; }
 
   /* The drawing is laid out in pixels, because the glass must stay a whole four times the panel; a window too
      narrow for it gets the whole plate scaled down instead of a broken layout. */
-  .stage { position: relative; width: 100%; height: 812px; overflow: hidden; }
-  .device { position: absolute; left: 50%; top: 0; width: 1040px; height: 812px;
-            margin-left: -520px; transform-origin: 50% 0; }
+  .stage { position: relative; width: 100%; height: 1310px; overflow: hidden; }
+  .device { position: absolute; left: 50%; top: 0; width: 1312px; height: 1310px;
+            margin-left: -656px; transform-origin: 50% 0; }
   .shell { position: absolute; left: 0; top: 0; display: block; }
 
-  .glass { position: absolute; left: 200px; top: 358px; width: 640px; height: 320px;
+  .glass { position: absolute; left: 336px; top: 754px; width: 640px; height: 320px;
            background: #000; image-rendering: pixelated; image-rendering: crisp-edges; }
 
-  /* The light bar: dark glass in a recess until the firmware asks the LED for a colour (the M150 of a program). */
-  .led { position: absolute; left: 322px; top: 280px; width: 396px; height: 28px;
-         border-radius: 4px 4px 13px 13px;
+  /* The light bar: dark glass in its slot until the firmware asks the LED for a colour (the M150 of a program). */
+  .led { position: absolute; left: 471px; top: 630px; width: 370px; height: 44px;
+         border-radius: 10px 10px 22px 22px;
          background: linear-gradient(#20242a, #101317 45%, #0a0c0f);
-         box-shadow: inset 0 1px 0 rgba(255,255,255,.1), inset 0 -8px 12px rgba(0,0,0,.6); }
+         box-shadow: inset 0 2px 0 rgba(255,255,255,.1), inset 0 -10px 14px rgba(0,0,0,.6); }
 
-  .key { position: absolute; top: 444px; width: 76px; height: 148px; padding: 0; border: 0;
-         border-radius: 12px; cursor: pointer; touch-action: manipulation;
-         -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
-  .key-a { left: 14px;
-         background: linear-gradient(90deg, #41454b, #2b2f34 52%, #212428);
-         box-shadow: -4px 0 0 #0a0b0c, -6px 0 10px rgba(0,0,0,.55),
-                     inset 1px 0 0 rgba(255,255,255,.16), inset -2px 0 3px rgba(0,0,0,.45); }
-  .key-b { left: 950px;
-         background: linear-gradient(270deg, #41454b, #2b2f34 52%, #212428);
-         box-shadow: 4px 0 0 #0a0b0c, 6px 0 10px rgba(0,0,0,.55),
-                     inset -1px 0 0 rgba(255,255,255,.16), inset 2px 0 3px rgba(0,0,0,.45); }
-  .key:focus-visible { outline: 2px solid #5b7fa8; outline-offset: 3px; }
-  /* A pressed key goes into the wall it sits in, so each side moves towards the middle of the body. */
-  .key-a:active, .key-a.down { transform: translateX(4px);
-         background: linear-gradient(90deg, #303439, #23262a 52%, #1d1f23);
-         box-shadow: 0 0 0 #0a0b0c, 1px 0 4px rgba(0,0,0,.6),
-                     inset 2px 0 5px rgba(0,0,0,.6), inset -1px 0 0 rgba(255,255,255,.05); }
-  .key-b:active, .key-b.down { transform: translateX(-4px);
-         background: linear-gradient(270deg, #303439, #23262a 52%, #1d1f23);
-         box-shadow: 0 0 0 #0a0b0c, -1px 0 4px rgba(0,0,0,.6),
-                     inset -2px 0 5px rgba(0,0,0,.6), inset 1px 0 0 rgba(255,255,255,.05); }
+  /* The two keys: light metal, three ribs each, sunk into the silver panel beside the screen. */
+  .key { position: absolute; top: 757px; width: 166px; height: 300px; padding: 0; border: 0;
+         border-radius: 22px; cursor: pointer; touch-action: manipulation;
+         -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+         background: linear-gradient(#d6dadd, #b6bbc0 16%, #989da3 56%, #7a7f85 88%, #686d72);
+         box-shadow: 0 7px 14px rgba(0,0,0,.6), 0 2px 0 rgba(0,0,0,.5),
+                     inset 0 2px 0 rgba(255,255,255,.6), inset 0 -4px 7px rgba(0,0,0,.3); }
+  .key-a { left: 60px; }
+  .key-b { left: 1086px; }
+  .key .rib { position: absolute; left: 26px; width: 114px; height: 22px; border-radius: 11px;
+              background: linear-gradient(#3c4044, #6c7177);
+              box-shadow: inset 0 2px 3px rgba(0,0,0,.65), 0 2px 0 rgba(255,255,255,.5); }
+  .key .rib:nth-of-type(1) { top: 40px; }
+  .key .rib:nth-of-type(2) { top: 104px; }
+  .key .rib:nth-of-type(3) { top: 168px; }
+  .key:focus-visible { outline: 2px solid #5b7fa8; outline-offset: 4px; }
+  /* A pressed key goes down into the panel. */
+  .key:active, .key.down { transform: translateY(5px);
+         background: linear-gradient(#c8ccd0, #a8adb2 16%, #8b9096 56%, #71767c 88%, #61666b);
+         box-shadow: 0 2px 5px rgba(0,0,0,.6), inset 0 3px 6px rgba(0,0,0,.4),
+                     inset 0 -1px 0 rgba(255,255,255,.3); }
 
   .note { margin: 26px auto 0; max-width: 760px; }
   .note p { margin: 0 0 12px; }
@@ -89,92 +91,150 @@
 
   <div class="stage" id="stage">
     <div class="device" id="device">
-      <svg class="shell" width="1040" height="812" viewBox="0 0 1040 812" aria-hidden="true">
+      <svg class="shell" width="1312" height="1310" viewBox="0 0 1312 1310" aria-hidden="true">
         <defs>
-          <linearGradient id="g-plate" x1="0" y1="226" x2="0" y2="14" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#34383e"/><stop offset="1" stop-color="#1a1c20"/>
+          <linearGradient id="g-plate" x1="0" y1="0" x2="0" y2="320" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#303337"/><stop offset=".45" stop-color="#26292c"/>
+            <stop offset="1" stop-color="#1b1d20"/>
           </linearGradient>
-          <linearGradient id="g-edge" x1="0" y1="226" x2="0" y2="252" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#6c737c"/><stop offset=".3" stop-color="#3f444a"/>
-            <stop offset="1" stop-color="#1c1e22"/>
+          <linearGradient id="g-plate-side" x1="0" y1="320" x2="0" y2="392" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#191b1e"/><stop offset=".5" stop-color="#0a0b0c"/>
+            <stop offset="1" stop-color="#111214"/>
           </linearGradient>
-          <linearGradient id="g-face" x1="0" y1="252" x2="0" y2="796" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#2e3238"/><stop offset=".06" stop-color="#23262a"/>
-            <stop offset=".75" stop-color="#17191c"/><stop offset="1" stop-color="#101214"/>
+          <linearGradient id="g-top" x1="0" y1="392" x2="0" y2="496" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#1c1e21"/><stop offset=".55" stop-color="#282b2f"/>
+            <stop offset="1" stop-color="#383c41"/>
           </linearGradient>
-          <linearGradient id="g-under" x1="0" y1="252" x2="0" y2="296" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#000" stop-opacity=".75"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
+          <linearGradient id="g-body" x1="0" y1="496" x2="0" y2="684" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#43474d"/><stop offset=".22" stop-color="#2e3236"/>
+            <stop offset=".75" stop-color="#232629"/><stop offset="1" stop-color="#191b1d"/>
           </linearGradient>
-          <radialGradient id="g-hot" cx=".5" cy=".5" r=".58">
+          <linearGradient id="g-panel" x1="0" y1="684" x2="0" y2="1104" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#c6cacd"/><stop offset=".09" stop-color="#a5aaaf"/>
+            <stop offset=".58" stop-color="#8d9298"/><stop offset="1" stop-color="#6e7378"/>
+          </linearGradient>
+          <linearGradient id="g-base" x1="0" y1="1104" x2="0" y2="1284" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#1a1c1e"/><stop offset=".5" stop-color="#0e0f11"/>
+            <stop offset="1" stop-color="#08090a"/>
+          </linearGradient>
+          <linearGradient id="g-rail" x1="0" y1="400" x2="0" y2="414" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#5b6167"/><stop offset=".45" stop-color="#33373b"/>
+            <stop offset="1" stop-color="#1c1e21"/>
+          </linearGradient>
+          <radialGradient id="g-hot" cx=".5" cy=".5" r=".6">
             <stop offset="0" stop-color="#ffb04a"/><stop offset=".45" stop-color="#ff6a12" stop-opacity=".82"/>
             <stop offset="1" stop-color="#b32a02" stop-opacity="0"/>
           </radialGradient>
           <radialGradient id="g-ground" cx=".5" cy=".5" r=".5">
-            <stop offset="0" stop-color="#000" stop-opacity=".6"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
+            <stop offset="0" stop-color="#000" stop-opacity=".65"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
           </radialGradient>
-          <clipPath id="clip-plate">
-            <polygon points="130,14 910,14 1020,226 20,226"/>
-          </clipPath>
         </defs>
 
-        <ellipse cx="520" cy="798" rx="470" ry="20" fill="url(#g-ground)"/>
+        <ellipse cx="656" cy="1290" rx="600" ry="20" fill="url(#g-ground)"/>
 
-        <!-- The heating plate, seen from in front and a little above: its lattice and its heat are drawn by the
-             script below, which lays them out on the same view. -->
-        <polygon points="130,14 910,14 1020,226 20,226" fill="url(#g-plate)"/>
-        <g clip-path="url(#clip-plate)">
-          <g id="lattice"></g>
-          <polygon id="heat" points="130,14 910,14 1020,226 20,226" fill="url(#g-hot)" opacity="0"/>
+        <!-- The plate that lies on top, seen from in front and a little above: its surface, which is where the
+             heat shows, and the edge of the slab under it. -->
+        <path d="M152 16 Q146 0 168 0 H1144 Q1166 0 1160 16 L1252 306 Q1258 320 1240 320 H72 Q54 320 60 306 Z"
+              fill="url(#g-plate)"/>
+        <polygon id="heat" points="180,22 1132,22 1230,306 82,306" fill="url(#g-hot)" opacity="0"/>
+        <path d="M56 320 H1256 V378 Q1256 392 1240 392 H72 Q56 392 56 378 Z" fill="url(#g-plate-side)"/>
+        <path d="M58 321 H1254" stroke="#6f767d" stroke-opacity=".3" stroke-width="2"/>
+
+        <!-- The top of the body around the plate, and the well the frame of the plate sits in: two rails and
+             four crossed braces, as the milled frame has. -->
+        <rect x="16" y="392" width="1280" height="110" rx="10" fill="url(#g-top)"/>
+        <rect x="130" y="392" width="1052" height="112" fill="#060708"/>
+        <g id="lattice">
+          <rect x="152" y="400" width="1008" height="13" rx="3" fill="url(#g-rail)"/>
+          <rect x="152" y="474" width="1008" height="14" rx="3" fill="#232629"/>
+          <rect x="152" y="474" width="1008" height="3" fill="#5e646a" fill-opacity=".45"/>
+          <g stroke="#000" stroke-opacity=".55" stroke-width="7" stroke-linecap="round" transform="translate(0,4)">
+            <line x1="190" y1="474" x2="423" y2="414"/>
+            <line x1="190" y1="414" x2="423" y2="474"/>
+            <line x1="423" y1="474" x2="656" y2="414"/>
+            <line x1="423" y1="414" x2="656" y2="474"/>
+            <line x1="656" y1="474" x2="889" y2="414"/>
+            <line x1="656" y1="414" x2="889" y2="474"/>
+            <line x1="889" y1="474" x2="1122" y2="414"/>
+            <line x1="889" y1="414" x2="1122" y2="474"/>
+          </g>
+          <g stroke="#3a3e43" stroke-width="7" stroke-linecap="round">
+            <line x1="190" y1="474" x2="423" y2="414"/>
+            <line x1="190" y1="414" x2="423" y2="474"/>
+            <line x1="423" y1="474" x2="656" y2="414"/>
+            <line x1="423" y1="414" x2="656" y2="474"/>
+            <line x1="656" y1="474" x2="889" y2="414"/>
+            <line x1="656" y1="414" x2="889" y2="474"/>
+            <line x1="889" y1="474" x2="1122" y2="414"/>
+            <line x1="889" y1="414" x2="1122" y2="474"/>
+          </g>
+          <g stroke="#767c83" stroke-opacity=".55" stroke-width="2.5" stroke-linecap="round"
+             transform="translate(0,-2)">
+            <line x1="190" y1="474" x2="423" y2="414"/>
+            <line x1="190" y1="414" x2="423" y2="474"/>
+            <line x1="423" y1="474" x2="656" y2="414"/>
+            <line x1="423" y1="414" x2="656" y2="474"/>
+            <line x1="656" y1="474" x2="889" y2="414"/>
+            <line x1="656" y1="414" x2="889" y2="474"/>
+            <line x1="889" y1="474" x2="1122" y2="414"/>
+            <line x1="889" y1="414" x2="1122" y2="474"/>
+          </g>
         </g>
-        <polygon points="130,14 910,14 1020,226 20,226" fill="none" stroke="#000" stroke-opacity=".55" stroke-width="2"/>
 
-        <!-- The milled edge of the plate and the shadow it throws on the body -->
-        <path d="M20 226 H1020 L1012 252 H28 Z" fill="url(#g-edge)"/>
-        <path d="M20 227 H1020" stroke="#8d959e" stroke-opacity=".4" stroke-width="2"/>
+        <!-- The face of the body, and the slot the light bar sits in. -->
+        <rect x="16" y="496" width="1280" height="188" rx="12" fill="url(#g-body)"/>
+        <path d="M28 497 H1284" stroke="#b2b8be" stroke-opacity=".35" stroke-width="2.5"/>
+        <path d="M24 616 H1288" stroke="#9aa0a6" stroke-opacity=".18" stroke-width="2"/>
+        <rect x="28" y="620" width="1256" height="64" rx="10" fill="#0a0b0c"/>
+        <rect x="28.75" y="620.75" width="1254.5" height="62.5" rx="10" fill="none"
+              stroke="#5a6066" stroke-opacity=".3" stroke-width="1.5"/>
 
-        <!-- The body -->
-        <rect x="0" y="252" width="1040" height="544" rx="24" fill="url(#g-face)"/>
-        <rect x="0" y="252" width="1040" height="544" rx="24" fill="url(#g-under)"/>
-        <rect x=".75" y="252.75" width="1038.5" height="542.5" rx="24" fill="none"
-              stroke="#474c53" stroke-opacity=".45" stroke-width="1.5"/>
-        <path d="M24 253 H1016" stroke="#6b7076" stroke-opacity=".35" stroke-width="2"/>
-        <path d="M18 756 H1022" stroke="#000" stroke-opacity=".5" stroke-width="2"/>
-        <path d="M18 758 H1022" stroke="#50555b" stroke-opacity=".18" stroke-width="2"/>
-        <text x="1000" y="786" text-anchor="end" fill="#4b5056" fill-opacity=".75"
+        <!-- The silver panel, with the two keys and the screen in it. -->
+        <rect x="0" y="684" width="1312" height="420" rx="48" fill="url(#g-panel)"/>
+        <path d="M44 686 H1268" stroke="#e2e6ea" stroke-opacity=".5" stroke-width="2.5"/>
+        <path d="M44 1102 H1268" stroke="#3e4246" stroke-opacity=".45" stroke-width="2.5"/>
+
+        <rect x="24" y="731" width="237" height="357" rx="44" fill="none" stroke="#6a6f74"
+              stroke-opacity=".55" stroke-width="2"/>
+        <rect x="34" y="741" width="217" height="337" rx="36" fill="#121416"/>
+        <rect x="1051" y="731" width="237" height="357" rx="44" fill="none" stroke="#6a6f74"
+              stroke-opacity=".55" stroke-width="2"/>
+        <rect x="1061" y="741" width="217" height="337" rx="36" fill="#121416"/>
+
+        <!-- The window of the screen: the glass of the canvas sits in the middle of it. -->
+        <rect x="260" y="741" width="792" height="350" rx="10" fill="#08090a"/>
+        <rect x="260.75" y="741.75" width="790.5" height="348.5" rx="10" fill="none"
+              stroke="#5a6066" stroke-opacity=".4" stroke-width="1.5"/>
+        <rect x="334" y="754" width="644" height="324" rx="2" fill="#000"/>
+
+        <!-- The black band along the bottom, with the hot-surface mark and the name of the plate. -->
+        <path d="M18 1104 H1294 V1258 Q1294 1284 1268 1284 H44 Q18 1284 18 1258 Z" fill="url(#g-base)"/>
+        <path d="M30 1105 H1282" stroke="#7a7f85" stroke-opacity=".3" stroke-width="2"/>
+        <g stroke="#848a91" stroke-opacity=".8" stroke-width="4" fill="none"
+           stroke-linejoin="round" stroke-linecap="round">
+          <path d="M322 1164 L356 1222 H288 Z"/>
+          <path d="M306 1213 H338"/>
+          <path d="M310 1204 q4 -6 0 -12 q-4 -6 0 -12"/>
+          <path d="M322 1204 q4 -6 0 -12 q-4 -6 0 -12"/>
+          <path d="M334 1204 q4 -6 0 -12 q-4 -6 0 -12"/>
+        </g>
+        <text x="1032" y="1212" text-anchor="middle" fill="#8f949a" fill-opacity=".75"
               font-family="ui-sans-serif, system-ui, Helvetica, Arial, sans-serif"
-              font-size="19" font-weight="600" letter-spacing="3">MHP50</text>
-
-        <!-- The recess of the light bar -->
-        <rect x="316" y="274" width="408" height="40" rx="15" fill="#0b0c0e"/>
-        <rect x="316.5" y="274.5" width="407" height="39" rx="15" fill="none" stroke="#3b4046" stroke-opacity=".5"/>
-
-        <!-- The window of the screen: the glass of the canvas sits in the middle of it -->
-        <rect x="184" y="342" width="672" height="352" rx="10" fill="#050506"/>
-        <rect x="184.5" y="342.5" width="671" height="351" rx="10" fill="none" stroke="#3b4046" stroke-opacity=".45"/>
-        <rect x="198" y="356" width="644" height="324" rx="2" fill="#000"/>
-
-        <!-- The seats the two buttons sit in, one in each side wall of the body -->
-        <rect x="6" y="436" width="92" height="164" rx="16" fill="#08090b"/>
-        <rect x="6.75" y="436.75" width="90.5" height="162.5" rx="16" fill="none"
-              stroke="#4a4f56" stroke-opacity=".35" stroke-width="1.5"/>
-        <rect x="942" y="436" width="92" height="164" rx="16" fill="#08090b"/>
-        <rect x="942.75" y="436.75" width="90.5" height="162.5" rx="16" fill="none"
-              stroke="#4a4f56" stroke-opacity=".35" stroke-width="1.5"/>
+              font-size="52" font-weight="500" letter-spacing="2">MHP50</text>
       </svg>
 
       <div class="led" id="led"></div>
       <canvas class="glass" id="glass" width="160" height="80" aria-label="The screen of the plate"></canvas>
-      <button class="key key-a" id="key-a" aria-label="Button A, the left one" title="Button A (key Z)"></button>
-      <button class="key key-b" id="key-b" aria-label="Button B, the right one" title="Button B (key X)"></button>
+      <button class="key key-a" id="key-a" aria-label="Button A, the left one" title="Button A (key Z)"><span class="rib"></span><span class="rib"></span><span class="rib"></span></button>
+      <button class="key key-b" id="key-b" aria-label="Button B, the right one" title="Button B (key X)"><span class="rib"></span><span class="rib"></span><span class="rib"></span></button>
     </div>
   </div>
 
   <section class="note">
     <p>The firmware of <b>openware-mhp50</b> built for WebAssembly: the same C that draws the screen of a Miniware
        MHP50 hot plate and reads its two buttons, running here against a model of the plate.</p>
-    <p>Click the buttons at the sides of the plate, or press <kbd>Z</kbd> and <kbd>X</kbd>: a tap moves, a hold of
-       0.7 s does
-       what the icon at that edge of the screen shows. Nothing gets hot &mdash; the plate, its sensors and the power
+    <p>Click the keys beside the screen, or press <kbd>Z</kbd> and <kbd>X</kbd>: a tap moves, a hold of 0.7 s
+       does what the icon at that edge of the screen shows. Nothing gets hot &mdash; the plate, its sensors and the power
        supply are a model, and the programs on the disk are the .gcode files of the repository.</p>
     <p><a href="https://github.com/vvzvlad/openware-mhp50">github.com/vvzvlad/openware-mhp50</a></p>
   </section>
@@ -192,95 +252,6 @@ var SPEED = 1;
 var Module = {
   onRuntimeInitialized: function () { start(); }
 };
-
-/*
- * The plate's top surface in the drawing. It is seen from in front and a little above, through a pinhole, so the
- * back edge is the narrower one and the lattice on it closes up towards the back. A point of the plate is (u, t):
- * u across it, 0 at the left edge and 1 at the right; t into it, 0 at the front edge and 1 at the back. In such a
- * view the half-width of a row and the y it is drawn at go together, so one number carries both.
- */
-var PLATE = { cx: 520, yf: 226, yb: 14, wf: 500, wb: 390 };
-var P_K = PLATE.wf / PLATE.wb - 1;
-var P_B = (PLATE.yf - PLATE.yb) / (PLATE.wf - PLATE.wb);
-var P_A = PLATE.yf - P_B * PLATE.wf;
-
-function plate(u, t) {
-  var w = PLATE.wf / (1 + P_K * t);
-  return { x: PLATE.cx + (2 * u - 1) * w, y: P_A + P_B * w, w: w };
-}
-
-/* The lattice of the heating surface: the plate is 62 x 56 mm, the pad milled into it 50 x 50 in the middle, and
-   the ribs run across it at 45 degrees. A straight line of the plate stays straight in this view, so each rib is
-   drawn from its two ends. */
-var PW = 62, PD = 56;
-var PAD = { x0: 6, x1: 56, y0: 3, y1: 53 };
-var RIB_MM = 6.25;
-
-function ribs() {
-  var out = [], c;
-
-  for (c = PAD.x0 + PAD.y0; c <= PAD.x1 + PAD.y1; c += RIB_MM) {      // the ribs going one way: x + y = c
-    out.push(clipRib(c, 1));
-  }
-  for (c = PAD.x0 - PAD.y1; c <= PAD.x1 - PAD.y0; c += RIB_MM) {      // and the other: x - y = c
-    out.push(clipRib(c, -1));
-  }
-  return out.filter(function (r) { return r; });
-}
-
-/* One rib, cut to the pad: dir 1 for x + y = c, dir -1 for x - y = c. */
-function clipRib(c, dir) {
-  var lo = dir > 0 ? Math.max(PAD.x0, c - PAD.y1) : Math.max(PAD.x0, c + PAD.y0);
-  var hi = dir > 0 ? Math.min(PAD.x1, c - PAD.y0) : Math.min(PAD.x1, c + PAD.y1);
-
-  if (hi - lo < 0.5) return null;
-  return [{ x: lo, y: dir > 0 ? c - lo : lo - c }, { x: hi, y: dir > 0 ? c - hi : hi - c }];
-}
-
-function drawLattice() {
-  var g = document.getElementById('lattice');
-  var svgns = 'http://www.w3.org/2000/svg';
-  var list = ribs();
-
-  // The pad itself, a shade darker than the plate around it.
-  var corners = [[PAD.x0, PAD.y0], [PAD.x1, PAD.y0], [PAD.x1, PAD.y1], [PAD.x0, PAD.y1]].map(function (p) {
-    var q = plate(p[0] / PW, p[1] / PD);
-    return q.x.toFixed(1) + ',' + q.y.toFixed(1);
-  }).join(' ');
-  var pad = document.createElementNS(svgns, 'polygon');
-  pad.setAttribute('points', corners);
-  pad.setAttribute('fill', '#14161a');
-  g.appendChild(pad);
-
-  // Each rib twice: the shadow it throws, then the lit metal of its top. A rib at the back is drawn thinner,
-  // because it is further away.
-  [[1.8, '#07080a', .85], [0, '#5a6066', 1]].forEach(function (pass) {
-    list.forEach(function (rib) {
-      var a = plate(rib[0].x / PW, rib[0].y / PD);
-      var b = plate(rib[1].x / PW, rib[1].y / PD);
-      var line = document.createElementNS(svgns, 'line');
-
-      line.setAttribute('x1', a.x.toFixed(1)); line.setAttribute('y1', (a.y + pass[0]).toFixed(1));
-      line.setAttribute('x2', b.x.toFixed(1)); line.setAttribute('y2', (b.y + pass[0]).toFixed(1));
-      line.setAttribute('stroke', pass[1]);
-      line.setAttribute('stroke-opacity', pass[2]);
-      line.setAttribute('stroke-width', (2.4 * (a.w + b.w) / 2 / PLATE.wf).toFixed(2));
-      g.appendChild(line);
-    });
-  });
-
-  // The edge of the pad.
-  var frame = document.createElementNS(svgns, 'polygon');
-  frame.setAttribute('points', corners);
-  frame.setAttribute('fill', 'none');
-  frame.setAttribute('stroke', '#6a7077');
-  frame.setAttribute('stroke-opacity', '.45');
-  frame.setAttribute('stroke-width', '1.6');
-  g.appendChild(frame);
-
-  // The hot glow sits on the pad, not on the whole plate.
-  document.getElementById('heat').setAttribute('points', corners);
-}
 
 function start() {
   var canvas = document.getElementById('glass');
@@ -396,14 +367,13 @@ function start() {
 function fit() {
   var stage = document.getElementById('stage');
   var device = document.getElementById('device');
-  var k = Math.min(1, stage.clientWidth / 1040);
+  var k = Math.min(1, stage.clientWidth / 1312);
 
   device.style.transform = k < 1 ? 'scale(' + k + ')' : '';
-  stage.style.height = Math.ceil(812 * k) + 'px';
+  stage.style.height = Math.ceil(1310 * k) + 'px';
 }
 window.addEventListener('resize', fit);
 fit();
-drawLattice();                      // the plate is drawn at once, without waiting for the firmware to come up
 </script>
 {{{ SCRIPT }}}
 </body>
