@@ -76,29 +76,50 @@ static uint16_t rmeas_v1;
 
 /* ---- Power input -------------------------------------------------------------------------------------------- */
 
-/* pwr_select_input: DC above USB closes PC6, USB above DC closes PC7, equal codes neither. */
-static void select_input(void)
+/*
+ * pwr_select_input: DC above USB closes PC6, USB above DC closes PC7, equal codes neither. force closes the switch
+ * even when the comparison names the input already in use, which boot needs: the two pins come out of reset as
+ * floating inputs, so the first call has to drive them whatever it decides.
+ */
+static void select_input(bool force)
 {
     uint16_t dc = adc_read(ADC_CH_PC3);
     uint16_t usb = adc_read(ADC_CH_PA2);
+    uint8_t want = dc > usb ? SOURCE_DC : usb > dc ? SOURCE_USB : SOURCE_NONE;
 
+    if (!force && want == source) {
+        return;
+    }
     /* Both lines low before they become outputs: the two switches are never closed together, not even for an instant. */
     gpio_clear(GPIOC, PIN_SWITCH_DC);
     gpio_clear(GPIOC, PIN_SWITCH_USB);
     gpio_cfg(GPIOC, PIN_SWITCH_DC, GPIO_OUT_PP);
     gpio_cfg(GPIOC, PIN_SWITCH_USB, GPIO_OUT_PP);
-    if (dc > usb) {
+    source = want;
+    if (want == SOURCE_DC) {
         gpio_set(GPIOC, PIN_SWITCH_DC);
-        source = SOURCE_DC;
-    } else if (usb > dc) {
+    } else if (want == SOURCE_USB) {
         gpio_set(GPIOC, PIN_SWITCH_USB);
-        source = SOURCE_USB;
-    } else {
-        source = SOURCE_NONE;
     }
     log_printf("power: PC3 %u PA2 %u: %s, PC6 %lu PC7 %lu\n", dc, usb,
                source == SOURCE_DC ? "DC" : source == SOURCE_USB ? "USB-C" : "none",
                (GPIOC->OUTDR >> PIN_SWITCH_DC) & 1u, (GPIOC->OUTDR >> PIN_SWITCH_USB) & 1u);
+}
+
+/*
+ * The stock chooses the input once in board_init and never again (docs/mhp50.md 4.1), so a DC jack switched on
+ * afterwards does nothing until the plate is restarted. Here the same comparison runs again from the main loop and
+ * an input that wins over the one in use takes over, break before make as above. The caller keeps it out of a run
+ * and the phase is the second lock, so a burst and the measurement after it never lose their supply half way. The
+ * idle measurement before the first burst is not covered by either: it runs in HEATER_IDLE and spins board_idle()
+ * for 60 ms. What keeps it whole is that read_sensors() is the only caller of this and board_idle() never reaches
+ * it, so do not call heater_check_input() from board_idle() or from a USB request.
+ */
+void heater_check_input(void)
+{
+    if (phase == HEATER_IDLE) {
+        select_input(false);
+    }
 }
 
 unsigned heater_source(void)
@@ -198,7 +219,7 @@ void heater_init(void)
     RCC->APB2PCENR |= RCC_IOPBEN | RCC_IOPCEN | RCC_IOPDEN;
     RCC->APB1PCENR |= RCC_TIM3EN;
 
-    select_input();
+    select_input(true);
 
     gpio_clear(GPIOD, PIN_TOGGLE);
     gpio_cfg(GPIOD, PIN_TOGGLE, GPIO_OUT_PP);

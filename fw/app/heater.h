@@ -17,13 +17,20 @@ enum heater_phase {
 };
 
 /*
- * Choose the power input once, as the stock does at boot, and log the choice; set up PB13, PD4 and TIM3 with the
- * heater off. adc_init first.
+ * Choose the power input as the stock does at boot, and log the choice; set up PB13, PD4 and TIM3 with the heater
+ * off. adc_init first. Afterwards heater_check_input() follows the inputs.
  */
 void heater_init(void);
 
-/* The input chosen at boot, SOURCE_*. */
+/* The input in use, SOURCE_*. */
 unsigned heater_source(void);
+
+/*
+ * Take the input the comparison of heater_init() names now, if it is not the one in use: a DC jack switched on after
+ * boot is picked up without a restart, which the stock does not do. Switches nothing while the heater is busy, and
+ * the caller must keep it out of a run. Logs only when the input changes.
+ */
+void heater_check_input(void);
 
 /* pwr_read_vin_mV 0x08015E00: one conversion of the chosen input's channel (PC3 from DC, PA2 otherwise), in mV. */
 uint32_t heater_vin_mv(void);

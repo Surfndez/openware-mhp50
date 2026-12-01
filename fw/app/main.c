@@ -876,6 +876,9 @@ static void read_sensors(void)
     sensed.mcu_c = adc_mcu_temp_c();
     sensed.ntc_dc = module_ntc_dc(sensed.pa3);
     sensed.plate_dc = module_plate_dc(sensed.m.subtype, sensed.pc5, sensed.ntc_dc);
+    if (state != UI_RUNNING) {
+        heater_check_input();           /* a DC jack switched on after boot takes over, but never during a run */
+    }
     sensed.source = heater_source();
     sensed.vin_mv = heater_vin_mv();
 
