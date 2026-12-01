@@ -312,9 +312,8 @@ const SETTINGS = [
   { name:"Tilt",       min:0,    max:1,   step:1, def:1,  show:v => v !== 0 ? "on" : "off" },
 ];
 const SET_BACKLIGHT = 0, SET_BEEP = 1, SET_TIP = 4, SET_TILT = 5;
-const PRESETS_ROW = SETTINGS.length;            /* "Presets" is a door to a list, after the values */
-const DISK_ROW = SETTINGS.length + 1;           /* the "USB disk" row comes last */
-const SETTINGS_ROWS = SETTINGS.length + 2;
+const DISK_ROW = SETTINGS.length;               /* the "USB disk" row comes last */
+const SETTINGS_ROWS = SETTINGS.length + 1;
 const SET = SETTINGS.map(s => s.def);
 
 /* ===========================================================================
@@ -776,7 +775,7 @@ function buttons() {
                  : prog.bad ? NONE : act("steps", openRow) },
         R: { tap: act("down", () => moveSel("sel", "view", nRows(), 1)),
              hold: selSettings() ? act("gear", openRow)
-                 : S.sel === 0 ? act("start", openRow)       /* no heat yet: the choice of how much comes first */
+                 : S.sel === 0 ? act("set", openRow)         /* no heat yet: the choice of how much comes first */
                  : start } };
     case "settings":
       if (S.editing) {
@@ -791,7 +790,6 @@ function buttons() {
              hold: act("back", () => go("list")) },
         R: { tap: act("down", () => moveSel("setSel", "setView", SETTINGS_ROWS, 1)),
              hold: S.setSel === DISK_ROW ? act("start", () => go("disk"))
-                 : S.setSel === PRESETS_ROW ? act("start", () => go("presets"))
                  : act("edit", () => { S.setWas = SET[S.setSel]; S.editing = true; }) } };
     case "presets":
       if (S.editing) {
@@ -803,16 +801,18 @@ function buttons() {
       }
       return {
         L: { tap: act("up", () => moveSel("preSel", "preView", PRESETS.length, -1)),
-             hold: act("back", () => go("settings")) },
+             hold: act("back", () => go("pick")) },
         R: { tap: act("down", () => moveSel("preSel", "preView", PRESETS.length, 1)),
              hold: act("edit", () => { S.setWas = PRESETS[S.preSel]; S.editing = true; }) } };
     case "pick": {
       const byHand = S.pickSel === PRESETS.length;
+      const toEdit = S.pickSel === PRESETS.length + 1;
       return {
-        L: { tap: act("up", () => moveSel("pickSel", "pickView", PRESETS.length + 1, -1)),
+        L: { tap: act("up", () => moveSel("pickSel", "pickView", PRESETS.length + 2, -1)),
              hold: act("back", () => go("list")) },
-        R: { tap: act("down", () => moveSel("pickSel", "pickView", PRESETS.length + 1, 1)),
-             hold: byHand ? act("edit", () => go("manual"))
+        R: { tap: act("down", () => moveSel("pickSel", "pickView", PRESETS.length + 2, 1)),
+             hold: toEdit ? act("edit", () => go("presets"))
+                 : byHand ? act("set", () => go("manual"))
                  : canStart() ? act("start", () => { S.hold = PRESETS[S.pickSel]; startRun(); })
                  : NONE } };
     }
@@ -859,11 +859,10 @@ function listRows() {
     .concat([{ text: "Settings" }]);
 }
 function settingsRows() {
-  return SETTINGS.map((s, i) => ({ text: s.name + ": " + s.show(SET[i]) }))
-    .concat([{ text: "Presets" }, { text: "USB disk" }]);
+  return SETTINGS.map((s, i) => ({ text: s.name + ": " + s.show(SET[i]) })).concat([{ text: "USB disk" }]);
 }
 function pickRows() {
-  return PRESETS.map(c => ({ text: c + "C" })).concat([{ text: "Set by hand" }]);
+  return PRESETS.map(c => ({ text: c + "C" })).concat([{ text: "Set by hand" }, { text: "Edit presets" }]);
 }
 function presetRows() {
   return PRESETS.map(c => ({ text: c + "C" }));
@@ -909,7 +908,8 @@ function compose() {
       f.rows = pickRows(); f.n = f.rows.length; f.sel = S.pickSel;
       S.pickView = pageOf(S.pickView, S.pickSel, f.n);
       f.view = S.pickView;
-      if (S.pickSel === PRESETS.length) f.msg = ["Right sets it with buttons", "", COL.white];
+      if (S.pickSel === PRESETS.length + 1) f.msg = ["Right opens them to edit", "", COL.white];
+      else if (S.pickSel === PRESETS.length) f.msg = ["Right sets it with buttons", "", COL.white];
       else if (S.notice) f.msg = [S.notice, "", COL.red];
       else if (block) f.msg = [block, "", COL.white];
       else f.msg = ["Right heats to " + PRESETS[S.pickSel] + "C", "", COL.white];
