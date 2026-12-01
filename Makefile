@@ -45,7 +45,7 @@ CFLAGS := -mcpu=cortex-m3 -mthumb -Os -Wall -Wextra -ffreestanding -MMD -MP \
 LOADER_OBJ := $(addprefix $(BUILD)/loader/,startup.o system.o board.o usb.o flash.o main.o)
 APP_OBJ    := $(addprefix $(BUILD)/app/,startup.o system.o board.o usb.o log.o spi.o lcd.o fonts.o adc.o module.o \
                 fault.o profile.o msc.o disk.o runlog.o string.o ff.o ffunicode.o fan.o led.o buttons.o heater.o \
-                regulator.o tilt.o screen.o main.o)
+                regulator.o tilt.o screen.o chart.o main.o)
 
 LOADER_HEX := $(BUILD)/loader/mhp50_loader.hex
 APP_HEX    := $(BUILD)/app/mhp50_app.hex
@@ -89,7 +89,7 @@ fonts:
 # The screens on this computer: fw/app/lcd.c built for the host against the stub panel of tools/screens/, which
 # paints the ST7735 stream it writes into a picture of the panel. HOSTCC is the compiler of this computer, not CROSS.
 HOSTCC       ?= cc
-SCREENS_SRC  := tools/screens/screens.c fw/app/screen.c fw/app/lcd.c fw/app/fonts.c
+SCREENS_SRC  := tools/screens/screens.c fw/app/screen.c fw/app/chart.c fw/app/profile.c fw/app/lcd.c fw/app/fonts.c
 SCREENS_DIR  := $(BUILD)/screens
 
 screens: $(SCREENS_SRC) tools/screens/ch32f20x.h tools/screens/png.py
@@ -98,6 +98,10 @@ screens: $(SCREENS_SRC) tools/screens/ch32f20x.h tools/screens/png.py
 	    $(SCREENS_SRC) -o $(SCREENS_DIR)/screens
 	$(SCREENS_DIR)/screens $(SCREENS_DIR)
 	python3 tools/screens/png.py $(SCREENS_DIR)
+	mkdir -p docs/screens
+	for f in $(SCREENS_DIR)/*-4x.png; do \
+	    case $$f in *big_font*) continue;; esac; \
+	    cp $$f docs/screens/$$(basename $$f -4x.png).png; done
 
 # Every image builds its own object files from its own directory and fw/common.
 define image_rules

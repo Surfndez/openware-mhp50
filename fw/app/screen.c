@@ -1,11 +1,11 @@
 /*
  * The screens of docs/UI.md 5. One call draws one screen out of the structure of screen.h, through the primitives of
  * lcd.c: the zones of docs/UI.md 2 tile the glass, so every pixel of the screen is written and nothing of the screen
- * before is left behind. The only pixels no zone claims are the two rows between a press icon and its word, which
- * nothing ever draws into.
+ * before is left behind. The only pixels no zone claims are four columns of the gaps around the separators,
+ * x = 12, 15, 144 and 147, which nothing ever draws into and lcd_init() leaves black.
  *
- * All the words this file knows are the labels of the buttons (docs/UI.md 3) and the setpoint line; the title and
- * the message come in ready, because what they say is the application's decision.
+ * The buttons speak in icons (docs/UI.md 3), so the only text this file builds itself is the setpoint line; the
+ * title and the message come in ready, because what they say is the application's decision.
  */
 
 #include "screen.h"
@@ -21,20 +21,18 @@
 #define MSG_Y               68u
 #define ZONE_Y              12u                             /* everything between the two bars */
 #define ZONE_H              56u
-#define COL_TAP_L           2u                              /* tap outermost, hold inside it, mirrored on the right */
-#define COL_HOLD_L          16u
-#define COL_HOLD_R          132u
-#define COL_TAP_R           146u
-#define LABEL_Y             (ZONE_Y + LCD_ICON_BOX + 2u)    /* the icon, two blank rows, then the turned word */
-#define LABEL_H             42u                             /* 7 characters of 6 pixels */
-#define SEP_L               29u
-#define SEP_R               129u
+#define COL_L               0u                              /* one column a side: the tap above, the hold under it */
+#define COL_R               148u
+#define TAP_Y               (ZONE_Y + 8u)                   /* icon 12, its mark 3, a blank row between them */
+#define HOLD_Y              (TAP_Y + LCD_ICON_BOX + LCD_MARK_H + 9u)
+#define SEP_L               13u
+#define SEP_R               145u
 #define SEP_W               2u
-#define FIELD_X             32u                             /* the field: 96 x 56 */
-#define FIELD_W             96u
-#define ROW_W               94u                             /* a row of a list: 94 x 12, 15 characters */
+#define FIELD_X             16u                             /* the field: 128 x 56 */
+#define FIELD_W             128u
+#define ROW_W               126u                            /* a row of a list: 126 x 12, 21 characters */
 #define ROW_H               12u
-#define SCROLL_X            126u
+#define SCROLL_X            142u
 #define SCROLL_W            2u
 #define SCROLL_H            48u
 #define TEXT_W              6u                              /* one character of the text font */
@@ -103,7 +101,10 @@ static void bar(unsigned y, const char *left, const char *right, uint16_t color)
     if (rl > SCREEN_BAR_CHARS) {
         rl = SCREEN_BAR_CHARS;
     }
-    room = SCREEN_BAR_CHARS - rl - (rl != 0 ? 1u : 0u);     /* a blank between the two parts */
+    room = SCREEN_BAR_CHARS - rl;
+    if (rl != 0u && room != 0u) {
+        room--;                                             /* a blank between the two parts */
+    }
     for (unsigned i = 0; i < SCREEN_BAR_CHARS; i++) {
         line[i] = ' ';
     }
@@ -118,59 +119,213 @@ static void bar(unsigned y, const char *left, const char *right, uint16_t color)
 }
 
 /*
- * docs/UI.md 6: what the four presses do on this screen, NULL where a press does nothing. The order is the order of
- * the columns across the screen: left tap, left hold, right hold, right tap.
+ * The icons a button can carry (docs/UI.md 3). Each is 12 x 12, a bit a pixel, drawn by lcd_bits(): the pictures
+ * below are the icons themselves, so what the glass shows is read off this file.
  */
-static void labels(const struct screen *s, const char *out[4])
-{
-    const char *start = s->can_start ? "start" : 0;
+enum icon {
+    ICON_NONE, ICON_UP, ICON_DOWN, ICON_COLDER, ICON_HOTTER, ICON_START, ICON_STOP, ICON_BACK, ICON_SET, ICON_STEPS,
+};
 
-    out[0] = out[1] = out[2] = out[3] = 0;
+static const uint16_t icon_bits[][LCD_ICON_BOX] = {
+    /*
+     *               
+     *        ##     
+     *       ####    
+     *      ######   
+     *     ########  
+     *    ########## 
+     *       ####    
+     *       ####    
+     *       ####    
+     *       ####    
+     *               
+     *               
+     */
+    { 0x000, 0x060, 0x0F0, 0x1F8, 0x3FC, 0x7FE, 0x0F0, 0x0F0, 0x0F0, 0x0F0, 0x000, 0x000 },
+    /*
+     *               
+     *       ####    
+     *       ####    
+     *       ####    
+     *       ####    
+     *    ########## 
+     *     ########  
+     *      ######   
+     *       ####    
+     *        ##     
+     *               
+     *               
+     */
+    { 0x000, 0x0F0, 0x0F0, 0x0F0, 0x0F0, 0x7FE, 0x3FC, 0x1F8, 0x0F0, 0x060, 0x000, 0x000 },
+    /*
+     *               
+     *               
+     *               
+     *               
+     *               
+     *     ########  
+     *     ########  
+     *               
+     *               
+     *               
+     *               
+     *               
+     */
+    { 0x000, 0x000, 0x000, 0x000, 0x000, 0x3FC, 0x3FC, 0x000, 0x000, 0x000, 0x000, 0x000 },
+    /*
+     *               
+     *               
+     *        ##     
+     *        ##     
+     *        ##     
+     *     ########  
+     *     ########  
+     *        ##     
+     *        ##     
+     *        ##     
+     *               
+     *               
+     */
+    { 0x000, 0x000, 0x060, 0x060, 0x060, 0x3FC, 0x3FC, 0x060, 0x060, 0x060, 0x000, 0x000 },
+    /*
+     *               
+     *       #       
+     *       ##      
+     *       ###     
+     *       ####    
+     *       #####   
+     *       #####   
+     *       ####    
+     *       ###     
+     *       ##      
+     *       #       
+     *               
+     */
+    { 0x000, 0x010, 0x030, 0x070, 0x0F0, 0x1F0, 0x1F0, 0x0F0, 0x070, 0x030, 0x010, 0x000 },
+    /*
+     *               
+     *               
+     *     ########  
+     *     ########  
+     *     ########  
+     *     ########  
+     *     ########  
+     *     ########  
+     *     ########  
+     *     ########  
+     *               
+     *               
+     */
+    { 0x000, 0x000, 0x3FC, 0x3FC, 0x3FC, 0x3FC, 0x3FC, 0x3FC, 0x3FC, 0x3FC, 0x000, 0x000 },
+    /*
+     *               
+     *               
+     *        ##     
+     *       ###     
+     *      ####     
+     *     ##########
+     *     ##########
+     *      ####     
+     *       ###     
+     *        ##     
+     *               
+     *               
+     */
+    { 0x000, 0x000, 0x060, 0x070, 0x078, 0xFFC, 0xFFC, 0x078, 0x070, 0x060, 0x000, 0x000 },
+    /*
+     *               
+     *       ##   #  
+     *       ##      
+     *       ##   #  
+     *       ##      
+     *       ##   #  
+     *       ##      
+     *      ####     
+     *     ######    
+     *     ######    
+     *      ####     
+     *               
+     */
+    { 0x000, 0x230, 0x030, 0x230, 0x030, 0x230, 0x030, 0x078, 0x0FC, 0x0FC, 0x078, 0x000 },
+    /*
+     *               
+     *               
+     *     ## ###### 
+     *               
+     *               
+     *     ## ###### 
+     *               
+     *               
+     *     ## ###### 
+     *               
+     *               
+     *               
+     */
+    { 0x000, 0x000, 0x7EC, 0x000, 0x000, 0x7EC, 0x000, 0x000, 0x7EC, 0x000, 0x000, 0x000 },
+};
+
+_Static_assert(sizeof icon_bits / sizeof icon_bits[0] == ICON_STEPS, "an icon without a picture");
+
+/*
+ * docs/UI.md 6: what the four presses do on this screen, ICON_NONE where a press does nothing. The order is the
+ * order of the columns across the screen: left tap, left hold, right hold, right tap.
+ */
+static void labels(const struct screen *s, uint8_t out[4])
+{
+    uint8_t start = s->can_start ? ICON_START : ICON_NONE;
+
+    out[0] = out[1] = out[2] = out[3] = ICON_NONE;
     switch (s->id) {
     case SCREEN_LIST:
         if (s->n_rows > 1u) {                               /* one row: nothing to move through */
-            out[0] = "up";
-            out[3] = "down";
+            out[0] = ICON_UP;
+            out[3] = ICON_DOWN;
         }
         if (s->sel == 0) {                                  /* row 0 is manual heating: the hold opens its setpoint */
-            out[1] = "set";
+            out[1] = ICON_SET;
         } else if (s->sel > 0 && s->sel < (int)s->n_rows && !s->rows[s->sel].bad) {
-            out[1] = "steps";
+            out[1] = ICON_STEPS;
         }
         out[2] = start;
         break;
     case SCREEN_MANUAL:
-        out[0] = "colder";
-        out[3] = "hotter";
-        out[1] = s->running ? 0 : "back";                   /* no leaving a run for the list */
-        out[2] = s->running ? "stop" : start;
+        out[0] = ICON_COLDER;
+        out[3] = ICON_HOTTER;
+        out[1] = s->running ? ICON_NONE : ICON_BACK;        /* no leaving a run for the list */
+        out[2] = s->running ? ICON_STOP : start;
         break;
     case SCREEN_STEPS:
-        out[0] = "up";
-        out[3] = "down";
-        out[1] = "back";
-        out[2] = s->running ? "stop" : start;
+        out[0] = ICON_UP;
+        out[3] = ICON_DOWN;
+        out[1] = ICON_BACK;
+        out[2] = s->running ? ICON_STOP : start;
         break;
     case SCREEN_RUN:
-        out[0] = "steps";
-        out[2] = "stop";
+        out[0] = ICON_STEPS;
+        out[2] = ICON_STOP;
         break;
     case SCREEN_END:
-        out[0] = "back";                                    /* any tap goes back to the list */
-        out[3] = "back";
+        out[0] = ICON_BACK;                                 /* any tap goes back to the list */
+        out[3] = ICON_BACK;
         break;
     }
 }
 
-/* One label column: the press icon, then the word turned clockwise under it. A press that does nothing gets black. */
-static void label_column(unsigned x, bool hold, const char *word)
+/*
+ * One button column of docs/UI.md 2: the icon of what a tap does at the top and the icon of the hold under it, each
+ * with its Morse mark below it. A press that does nothing here leaves its place black.
+ */
+static void button_column(unsigned x, uint8_t tap, uint8_t hold)
 {
-    if (word == 0) {
-        lcd_fill(x, ZONE_Y, LCD_ICON_BOX, ZONE_H, LCD_BLACK);
-        return;
+    lcd_fill(x, ZONE_Y, LCD_ICON_BOX, ZONE_H, LCD_BLACK);
+    if (tap != ICON_NONE) {
+        lcd_bits(x, TAP_Y, LCD_ICON_BOX, LCD_ICON_BOX, icon_bits[tap - 1u], LCD_WHITE, LCD_BLACK);
+        lcd_icon(x, TAP_Y + LCD_ICON_BOX + 1u, false, LCD_GREY, LCD_BLACK);
     }
-    lcd_icon(x, ZONE_Y, hold, LCD_GREY, LCD_BLACK);
-    lcd_text_rot90(x, LABEL_Y, LCD_ICON_BOX, LABEL_H, &font_ter12b, word, LCD_WHITE, LCD_BLACK);
+    if (hold != ICON_NONE) {
+        lcd_bits(x, HOLD_Y, LCD_ICON_BOX, LCD_ICON_BOX, icon_bits[hold - 1u], LCD_WHITE, LCD_BLACK);
+        lcd_icon(x, HOLD_Y + LCD_ICON_BOX + 1u, true, LCD_GREY, LCD_BLACK);
+    }
 }
 
 /*
@@ -306,14 +461,12 @@ static void field_rows(const struct screen *s)
 
 void screen_draw(const struct screen *s)
 {
-    const char *label[4];
+    uint8_t label[4];
 
     bar(TITLE_Y, s->title, s->title_right, s->title_color);
     labels(s, label);
-    label_column(COL_TAP_L, false, label[0]);
-    label_column(COL_HOLD_L, true, label[1]);
-    label_column(COL_HOLD_R, true, label[2]);
-    label_column(COL_TAP_R, false, label[3]);
+    button_column(COL_L, label[0], label[1]);
+    button_column(COL_R, label[3], label[2]);
     lcd_fill(SEP_L, ZONE_Y, SEP_W, ZONE_H, LCD_GREY);
     lcd_fill(SEP_R, ZONE_Y, SEP_W, ZONE_H, LCD_GREY);
     if (s->id == SCREEN_LIST || s->id == SCREEN_STEPS) {

@@ -386,53 +386,6 @@ void lcd_text_at(unsigned x, unsigned y, unsigned w, unsigned h, const struct fo
     }
 }
 
-void lcd_text_rot90(unsigned x, unsigned y, unsigned w, unsigned h, const struct font *font, const char *s,
-                    uint16_t fg, uint16_t bg)
-{
-    int height = font->ascent + font->descent;
-    unsigned per;
-
-    if (!clip(&x, &y, &w, &h)) {
-        return;
-    }
-    per = band_rows(w);
-    for (unsigned r = 0; r < h; r += per) {
-        unsigned n = h - r < per ? h - r : per;
-        unsigned count = n * w;
-        int pen = 0;                                        /* down the rectangle, the pen of the unturned text */
-
-        for (unsigned i = 0; i < count; i++) {
-            band[i] = bg;
-        }
-        for (const char *p = s; *p != '\0'; p++) {
-            const struct font_glyph *g = glyph(font, *p);
-
-            if (g == 0) {
-                continue;
-            }
-
-            const uint8_t *bits = font->bitmap + g->offset;
-            int top = font->ascent - g->yoff - g->h;        /* the glyph's first row in the line of text */
-            unsigned bit = 0;
-
-            for (int j = 0; j < g->h; j++) {
-                int col = height - 1 - (top + j);           /* turned clockwise: that row is this column */
-
-                for (int i = 0; i < g->w; i++, bit++) {
-                    int row = pen + g->xoff + i - (int)r;   /* and that column is this row, in this band */
-
-                    if ((bits[bit >> 3] & (1u << (bit & 7u))) &&
-                        col >= 0 && col < (int)w && row >= 0 && row < (int)n) {
-                        band[(unsigned)row * w + (unsigned)col] = fg;
-                    }
-                }
-            }
-            pen += g->adv;
-        }
-        band_out(x, y + r, w, n);
-    }
-}
-
 void lcd_hline(unsigned x0, unsigned x1, unsigned y, uint16_t color, bool dotted)
 {
     if (x1 < x0) {
@@ -471,14 +424,46 @@ void lcd_vline(unsigned x, unsigned y0, unsigned y1, uint16_t color, bool dotted
     }
 }
 
+void lcd_bits(unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *rows, uint16_t fg, uint16_t bg)
+{
+    unsigned per;
+
+    if (w > 16u || x + w > LCD_WIDTH || y + h > LCD_HEIGHT) {
+        return;
+    }
+    per = band_rows(w);
+    for (unsigned r0 = 0; r0 < h; r0 += per) {
+        unsigned n = h - r0 < per ? h - r0 : per;
+
+        for (unsigned r = 0; r < n; r++) {
+            for (unsigned i = 0; i < w; i++) {
+                band[r * w + i] = (rows[r0 + r] & (uint16_t)(1u << i)) != 0 ? fg : bg;
+            }
+        }
+        band_out(x, y + r0, w, n);
+    }
+}
+
+/*
+ * The dot of a tap and the dash of a hold, Morse lying across under the icon.
+ *        ##     
+ *       ####    
+ *        ##     
+ *
+ *     ########  
+ *    ########## 
+ *     ########  
+ */
+static const uint16_t mark_tap[LCD_MARK_H] = {
+    0x060, 0x0F0, 0x060
+};
+static const uint16_t mark_hold[LCD_MARK_H] = {
+    0x3FC, 0x7FE, 0x3FC
+};
+
 void lcd_icon(unsigned x, unsigned y, bool hold, uint16_t fg, uint16_t bg)
 {
-    lcd_fill(x, y, LCD_ICON_BOX, LCD_ICON_BOX, bg);
-    if (hold) {
-        lcd_fill(x + 2u, y, 8u, LCD_ICON_BOX, fg);
-    } else {
-        lcd_fill(x + 2u, y + 4u, 8u, 4u, fg);
-    }
+    lcd_bits(x, y, LCD_ICON_BOX, LCD_MARK_H, hold ? mark_hold : mark_tap, fg, bg);
 }
 
 void lcd_text_line(unsigned y, const struct font *font, const char *s, uint16_t fg, uint16_t bg)

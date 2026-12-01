@@ -10,7 +10,7 @@
 #define LCD_HEIGHT          80
 
 /*
- * RGB565, one name a meaning (docs/UI.md 7): grey the icons and the separators, white the values and the measured
+ * RGB565, one name a meaning (docs/UI.md 2 and 4): grey the icons and the separators, white the values and the measured
  * curve, yellow the title, light blue the target and the plan, red hot and a fault, green reached and done.
  */
 #define LCD_BLACK           0x0000u
@@ -21,8 +21,11 @@
 #define LCD_RED             0xF800u
 #define LCD_GREEN           0x07E0u
 
-/* The box of a press icon, docs/UI.md 3, and the width of a button's label column, docs/UI.md 2. */
+/* The box of a button's icon, docs/UI.md 3, which is also the width of its column, docs/UI.md 2. */
 #define LCD_ICON_BOX        12u
+
+/* The rows of the Morse mark drawn under an icon: a dot for a tap, a dash for a hold (docs/UI.md 3). */
+#define LCD_MARK_H          3u
 
 /*
  * The backlight (80 %) and the whole ST7735 init as the Miniware bootloader does it, rotation 3 (160 x 80
@@ -49,14 +52,6 @@ void lcd_text_at(unsigned x, unsigned y, unsigned w, unsigned h, const struct fo
                  uint16_t fg, uint16_t bg);
 
 /*
- * The same text with every glyph turned 90 degrees clockwise, so it reads top to bottom with the tops of the letters
- * to the right (docs/UI.md 3): a glyph takes the font's line height across the rectangle and its advance down it,
- * and the rectangle is cleared to bg as above.
- */
-void lcd_text_rot90(unsigned x, unsigned y, unsigned w, unsigned h, const struct font *font, const char *s,
-                    uint16_t fg, uint16_t bg);
-
-/*
  * A run of pixels, for the chart of docs/UI.md 4: both ends are drawn, the order of the two does not matter. Dotted
  * leaves every other pixel as it was (the pixels of (x + y) even are the ones drawn, so a dotted run put next to
  * another lines up with it), which costs a window a dot: the plan of a chart is dotted, the measured curve is not.
@@ -65,9 +60,16 @@ void lcd_hline(unsigned x0, unsigned x1, unsigned y, uint16_t color, bool dotted
 void lcd_vline(unsigned x, unsigned y0, unsigned y1, uint16_t color, bool dotted);
 
 /*
- * One press icon of docs/UI.md 3 in the whole 12 x 12 box at x, y: a bar 8 x 4 across the middle of the box for a
- * tap, a block 8 x 12 the height of the box for a hold. The box is written whole, so bg takes away the icon that
- * was there.
+ * A picture w x h pixels, one bit a pixel: rows[r] holds row r, its bit 0 the leftmost pixel, and a bit set takes
+ * fg, a bit clear bg. w is at most 16. The rectangle is written whole and is not clipped: it has to be on the
+ * screen. The icons of the buttons are drawn with this (docs/UI.md 3).
+ */
+void lcd_bits(unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *rows, uint16_t fg, uint16_t bg);
+
+/*
+ * The Morse mark of a press, 12 x LCD_MARK_H at x, y, drawn under the icon it belongs to (docs/UI.md 3): a dot for
+ * a tap, a dash lying across for a hold, both with rounded ends. The box is written whole, so bg takes away the
+ * mark that was there.
  */
 void lcd_icon(unsigned x, unsigned y, bool hold, uint16_t fg, uint16_t bg);
 

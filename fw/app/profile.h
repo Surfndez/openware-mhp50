@@ -108,6 +108,19 @@ enum profile_state {
 bool profile_parse(const char *text, uint32_t len, struct profile *p);
 
 /*
+ * The planned length of one step in ms when it begins with the setpoint at from_dc: what profile_start
+ * adds up and what a step runs by before any wait. A rate ramp may plan longer than 2^32 ms, which
+ * profile_start refuses; the screen plans the chart of a run out of the same numbers (fw/app/chart.c).
+ */
+uint64_t profile_step_ms(const struct profile_step *s, int16_t from_dc);
+
+/*
+ * Whether the step carries a target_dc, so the step after it plans from that target: a fan, a beep and
+ * an LED step carry none. Only PROFILE_WAIT carries one without driving the setpoint.
+ */
+bool profile_has_target(uint8_t kind);
+
+/*
  * Begin the run at now_ms, the first step starting from start_dc. heating says the run heats and
  * measured_dc of profile_tick() is a real temperature: its steps then wait for the temperature as
  * described there. A module whose temperature we cannot read goes without it, and then every step

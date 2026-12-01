@@ -55,7 +55,7 @@ struct cmd {
 };
 
 /* True for the steps that carry a target_dc to check against the limits; fan, beep and LED carry none. */
-static bool has_target(uint8_t kind)
+bool profile_has_target(uint8_t kind)
 {
     return kind <= PROFILE_WAIT;
 }
@@ -697,8 +697,9 @@ static unsigned frac_of(int32_t dc)
 #define S_FMT   "%u.%u"
 #define S_ARG(ms)   (unsigned)((ms) / 1000), (unsigned)(((ms) % 1000) / 100)
 
-/* How long the step lasts when it starts at from_dc. */
-static uint64_t step_duration_ms(const struct profile_step *s, int16_t from_dc)
+/* How long the step lasts when it starts at from_dc; profile.h declares it, because the screen plans the chart of a
+ * run out of the same numbers (fw/app/chart.c). */
+uint64_t profile_step_ms(const struct profile_step *s, int16_t from_dc)
 {
     switch (s->kind) {
     case PROFILE_RAMP_RATE: {
@@ -752,7 +753,7 @@ static void log_wait(const struct profile_run *run, uint32_t settle_ms, int32_t 
 static void begin_step(struct profile_run *run, int16_t measured_dc)
 {
     const struct profile_step *s = &run->prof->step[run->idx];
-    uint64_t dur = step_duration_ms(s, run->from_dc);
+    uint64_t dur = profile_step_ms(s, run->from_dc);
     int32_t tol = tolerance_dc(run->prof, s->target_dc);
     uint32_t settle_ms = s->kind == PROFILE_HOLD ? run->prof->settle_hold_ms : run->prof->settle_ramp_ms;
     uint64_t limit;
@@ -825,9 +826,9 @@ uint16_t profile_start(struct profile_run *run, const struct profile *p, int16_t
         hi = p->p106_dc;
     for (unsigned i = 0; i < p->n_steps; i++) {
         const struct profile_step *s = &p->step[i];
-        uint64_t dur = step_duration_ms(s, from);
+        uint64_t dur = profile_step_ms(s, from);
 
-        if (has_target(s->kind) && (s->target_dc > hi || (sets_setpoint(s->kind) && s->target_dc < min_dc))) {
+        if (profile_has_target(s->kind) && (s->target_dc > hi || (sets_setpoint(s->kind) && s->target_dc < min_dc))) {
             log_printf("profile refused, line %u: " C_FMT " C outside " C_FMT ".." C_FMT " C\n", (unsigned)s->line,
                        C_ARG(s->target_dc), C_ARG(min_dc), C_ARG(hi));
             return s->line;
@@ -837,7 +838,7 @@ uint16_t profile_start(struct profile_run *run, const struct profile *p, int16_t
             return s->line;
         }
         total_ms += dur;
-        if (has_target(s->kind))
+        if (profile_has_target(s->kind))
             from = s->target_dc;
     }
     log_printf("profile \"%s\" starts from " C_FMT " C, %u steps, %u s planned%s\n", p->name, C_ARG(start_dc),

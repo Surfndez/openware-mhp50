@@ -1,25 +1,35 @@
 /*
  * Application for the Miniware MHP50. The loader (fw/loader/) starts it at 0x08012000. It chooses the power input once
  * (heater.c), starts the screen, the fan, the LED and the two buttons, and once a second reads the module in the
- * socket and the sensors. Any module offers two modes: a constant temperature set with the buttons (A and B, 5 C a
- * press) or a profile picked from the .gcode files on the disk (A and B pick the file); a long A changes the mode, a
- * long B starts and stops. The profile runner (profile.c) walks the setpoint by time, keeps a heating step going until
- * the plate has reached it, and asks for the fan, the LED and the beeps of the profile's M200, M150 and K150, which
- * this file applies; a step that has not reached its target by its limit stops the run with "Step N too slow".
+ * socket and the sensors. This file is the interface of docs/UI.md: it keeps which screen is open, fills the structure
+ * of screen.h and hands it to screen.c, which paints it.
+ *
+ * The list is home (docs/UI.md 6): its first row is manual heating, the .gcode files of the disk follow. A tap moves
+ * the selection, a hold of the left button opens the selected row -- the setpoint of manual heating, or the steps of a
+ * program -- and a hold of the right button starts it. Manual heating takes its setpoint from the two taps, 5 C each;
+ * a program runs from the chart screen, whose left tap shows its steps and whose left hold comes back. A hold of the
+ * right button stops a run, and the end of one, by hand, by a protection or because a step was too slow, leaves the
+ * screen of docs/UI.md 5 that says so until a tap takes it away. The chart of both kinds of run lives in chart.c.
+ *
+ * The profile runner (profile.c) walks the setpoint by time, keeps a heating step going until the plate has reached
+ * it, and asks for the fan, the LED and the beeps of the profile's M200, M150 and K150, which this file applies; a
+ * step that has not reached its target by its limit stops the run with "Step N was too slow".
  *
  * A plate heats in both modes through the stock's regulator (regulator.c) and heater (heater.c): to the constant
  * temperature with the boost of the stock's Heat, or to the profile's setpoint without it, off during a K201 wait.
- * A start is refused for an adapter ("Adapter: no heat"), unless the input is the DC jack at 8 V or more ("Low
- * voltage"), without an answer from the tilt sensor ("No tilt sensor") and when the heater resistance measured in
- * idle is outside 2.00-10.00 ohm ("No plate"). The stock's protections stop the run and say why on line 3: no plate
- * (the thermocouple open, or R outside 2.00-7.00 ohm), the plate tilted ("Over turn"), the module body above 80 C
- * ("Body hot"), VIN below 8 V twice or below 4.5 V once ("Low voltage"); so do a module lost or changed and a tilt
+ * A start is not offered at all when the screen already knows it cannot work -- nothing in the socket, an adapter,
+ * the USB-C input, VIN below 8 V, a program that did not parse or asks for more than this plate can do -- and the
+ * reason stands in the message bar instead. The two refusals found only in the moment of the start, the tilt sensor
+ * and the heater resistance measured in idle, come back as a red message. The stock's protections stop the run and
+ * give it the screen of docs/UI.md 5: no plate (the thermocouple open, or R outside 2.00-7.00 ohm), the plate tilted,
+ * the module body above 80 C, VIN below 8 V twice or below 4.5 V once; so do a module lost or changed and a tilt
  * sensor that stops answering. The stock's TIME OVER is left out by the owner's choice: constant temperature heats
  * until it is stopped (docs/SPEC.md 1). A stop, the end of a profile or a fault turns the heater off at once.
  *
- * The six lines of the screen go into the text log in the noinit RAM ring whenever they change, the regulator a line
- * every period. The same text goes onto the plate's own disk as the run writes it, in RUNLOG.TXT (runlog.c), so the
- * log of the last run is there for a computer to read; the file holds that run and nothing of the one before it.
+ * The screen goes into the text log in the noinit RAM ring as one line whenever it changes, the regulator a line
+ * every period: over USB that log is the only way to see what is on the glass. The same text goes onto the plate's
+ * own disk as the run writes it, in RUNLOG.TXT (runlog.c), so the log of the last run is there for a computer to
+ * read; the file holds that run and nothing of the one before it.
  * The application answers the vendor requests of mhp50.h over USB: info, memory reads, reads of the external W25Q64,
  * a button press, a file uploaded onto the disk, reset, clearing the fault record. Whatever faults ends in fault.c,
  * which resets into the loader.
@@ -36,9 +46,9 @@
 #include "adc.h"
 #include "board.h"
 #include "buttons.h"
+#include "chart.h"
 #include "disk.h"
 #include "fan.h"
-#include "fonts.h"
 #include "heater.h"
 #include "lcd.h"
 #include "led.h"
@@ -49,6 +59,7 @@
 #include "profile.h"
 #include "regulator.h"
 #include "runlog.h"
+#include "screen.h"
 #include "tilt.h"
 #include "usb.h"
 #include "spi.h"
@@ -56,8 +67,8 @@
 #define REPORT_PERIOD_MS    1000u
 #define SENSOR_LOG_MS       10000u          /* the raw sensor line goes into the log this often */
 #define DISK_SETTLE_MS      1000u           /* no block written for this long: the host is done, the disk is read again */
-#define LINE_LEN            32u             /* a screen line: 26 characters of 6 px fit 160 px */
-#define LINES               6u
+#define BAR_LEN             48u             /* a title or a message: 26 characters are seen, the rest is cut */
+#define ROW_LEN             32u             /* a row of a list: SCREEN_ROW_CHARS of it are seen, the rest is cut */
 #define BUTTON_ALL          (BUTTON_A_SHORT | BUTTON_A_LONG | BUTTON_B_SHORT | BUTTON_B_LONG)
 
 /* The setpoint after the start, its step, and the limits (docs/mhp50.md 5), in 0.1 C. */
@@ -66,6 +77,9 @@
 #define MIN_DC              500
 #define PLATE_MAX_DC        3500
 #define ADAPTER_MAX_DC      4000
+
+/* How near the setpoint manual heating calls itself there, 0.1 C: the tolerance a profile has by default. */
+#define MANUAL_TOL_DC       20
 
 static volatile uint32_t ticks_ms;
 
@@ -182,19 +196,6 @@ static char *put_int(char *p, int32_t v)
     return p;
 }
 
-/* v in tenths, as "-1.5". */
-static char *put_tenths(char *p, int32_t v)
-{
-    uint32_t u = v < 0 ? 0u - (uint32_t)v : (uint32_t)v;
-
-    if (v < 0) {
-        *p++ = '-';
-    }
-    p = put_int(p, (int32_t)(u / 10u));
-    *p++ = '.';
-    return put_int(p, (int32_t)(u % 10u));
-}
-
 /* A name as text, at most max characters: what is not printable ASCII shows as '?'. */
 static char *put_name(char *p, const char *name, unsigned max)
 {
@@ -205,16 +206,19 @@ static char *put_name(char *p, const char *name, unsigned max)
     return p;
 }
 
-/* Whole seconds as mm:ss, or as h:mm:ss from an hour on. */
-static char *put_time(char *p, uint32_t s)
+/* v in whole degrees, from 0.1 C, to the nearest: the screen carries no tenths (docs/UI.md 2). */
+static char *put_whole_c(char *p, int32_t dc)
 {
-    if (s >= 3600u) {
-        p = put_int(p, (int32_t)(s / 3600u));
-        *p++ = ':';
-        s %= 3600u;
-    }
-    *p++ = (char)('0' + s / 600u);
-    *p++ = (char)('0' + s / 60u % 10u);
+    p = put_int(p, dc >= 0 ? (dc + 5) / 10 : -((-dc + 5) / 10));
+    *p++ = 'C';
+    *p = '\0';
+    return p;
+}
+
+/* Whole seconds as m:ss, the minutes without a leading zero: the time of a step, "stops 1:35" (docs/UI.md 5). */
+static char *put_mmss(char *p, uint32_t s)
+{
+    p = put_int(p, (int32_t)(s / 60u));
     *p++ = ':';
     *p++ = (char)('0' + s % 60u / 10u);
     *p++ = (char)('0' + s % 10u);
@@ -222,8 +226,20 @@ static char *put_time(char *p, uint32_t s)
     return p;
 }
 
+/* A span of time as the bars write it: seconds up to 100 seconds, minutes beyond that (docs/UI.md 5). */
+static char *put_span(char *p, uint32_t s)
+{
+    if (s < 100u) {
+        return put_str(put_int(p, (int32_t)s), " s");
+    }
+    return put_str(put_int(p, (int32_t)((s + 30u) / 60u)), " min");
+}
+
 enum ui_mode { UI_HOLD, UI_PROFILE };
-enum ui_state { UI_IDLE, UI_RUNNING, UI_DONE };
+enum ui_state { UI_IDLE, UI_RUNNING };
+
+/* Which screen of docs/UI.md 5 is open is enum screen_id of screen.h: the list is home and the screen of the first
+ * second (docs/UI.md 6). */
 
 /* What the last read_sensors() read. */
 static struct {
@@ -236,21 +252,49 @@ static struct {
     uint32_t vin_mv;
 } sensed;
 
-static enum ui_mode mode = UI_HOLD;
+static enum ui_mode mode = UI_HOLD;         /* of the run going, or of the one a start would begin */
 static volatile enum ui_state state = UI_IDLE;      /* run_going() reads it in the USB interrupt */
+static enum screen_id screen_now = SCREEN_LIST;
 static int16_t hold_dc = HOLD_START_DC;
-static unsigned selected;                   /* the file of the list that profile mode would run */
-static struct profile prof;
+
+/* The list of docs/UI.md 5: row 0 is manual heating, the files of the disk follow, so there is always one row. */
+#define LIST_ROWS           (1u + DISK_MAX_FILES)
+#define NO_FILE             LIST_ROWS           /* prof holds no file of the list */
+static uint8_t sel_row;                     /* the row the list has selected */
+static uint8_t list_view;                   /* the first row of the list's page */
+static uint8_t steps_view;                  /* the first row of the steps page */
+static uint8_t followed_row = 0xFFu;        /* the row the steps page last moved to show: a tap may scroll away */
+
+static struct profile prof;                 /* the profile of the selected row, or of the run going */
+static unsigned prof_file = NO_FILE;        /* which file of the list is parsed into prof */
+static struct plan prof_plan;               /* what the steps of prof plan: chart.h */
 static struct profile_run run;
 static int16_t setpoint_dc;                 /* of the run; PROFILE_SETPOINT_OFF during a K201 wait */
 static struct module run_module;            /* the module the run began with */
 static uint32_t run_start_ms;
+static int16_t run_start_dc;                /* the plate when the run began: the plan is laid out from it */
 static uint32_t run_s;                      /* seconds of the finished run */
-static char notice[LINE_LEN];               /* what line 3 says until the next button event */
-static char run_name[PROFILE_NAME_LEN];     /* what line 2 shows for the profile that runs or has run */
+static char notice[BAR_LEN];                /* a start refused: red on the screen it was refused on, until the next try */
+static char last_fault[BAR_LEN];            /* how the last run ended badly: red on the manual screen, until the next start */
+static char run_name[PROFILE_NAME_LEN];     /* the name of the profile that runs or has run */
 static uint8_t fan_applied;
 static uint8_t led_applied[3];
-static char logged[LINES * (LINE_LEN + 3u)];
+
+/* The screen of docs/UI.md 5 that a run leaves behind: what happened, what to do about it, and its colour. */
+static char end_title[BAR_LEN];
+static char end_msg[BAR_LEN];
+static uint16_t end_color = LCD_RED;
+
+/* The rows of the two lists, and the text of the step rows: a row for every G-code line that carries a step. */
+static struct screen_row list_rows[LIST_ROWS];
+static struct screen_row step_rows[PROFILE_MAX_STEPS];
+static char step_text[PROFILE_MAX_STEPS][ROW_LEN];
+static uint8_t row_of_step[PROFILE_MAX_STEPS];
+static uint8_t n_step_rows;
+
+/* The bars of the screen being built, and the last screen logged. */
+static char bar_title[BAR_LEN], bar_title_right[BAR_LEN], bar_msg[BAR_LEN], bar_msg_right[BAR_LEN];
+static char logged[256];
 
 static bool module_same(const struct module *a, const struct module *b)
 {
@@ -294,28 +338,228 @@ static bool run_going(void)
     return state == UI_RUNNING;
 }
 
-static void set_notice_bad_file(unsigned line)
+/* How many rows the list has: manual heating, then the files of the disk, so it is never empty (docs/UI.md 5). */
+static unsigned list_count(void)
 {
-    char *p = put_str(notice, "Bad file");
+    return 1u + disk_count();
+}
 
-    if (line != 0) {
-        put_int(put_str(p, ", line "), (int32_t)line);
+/* The file of the disk the selected row stands for, or NULL when row 0, manual heating, is selected. */
+static const struct disk_file *sel_file(void)
+{
+    return sel_row != 0 && sel_row < list_count() ? disk_file(sel_row - 1u) : 0;
+}
+
+/* The name of a program as a bar shows it: the P001 name, or the file's own when it has none. */
+static const char *file_title(const struct disk_file *f)
+{
+    return f->title[0] != '\0' ? f->title : f->name;
+}
+
+/*
+ * The rows of the steps screen (docs/UI.md 5): one for every G-code line of prof that carries a step, in words, and
+ * row_of_step[] to find the row of the step that runs. A K107 is a jump and a hold of the same line, and the hold is
+ * what the row says; start_dc is the temperature the first step plans from, which decides "up to" against "cool".
+ */
+static void build_step_rows(int16_t start_dc)
+{
+    int16_t from = start_dc;
+
+    n_step_rows = 0;
+    for (unsigned i = 0; i < prof.n_steps && i < PROFILE_MAX_STEPS; i++) {
+        const struct profile_step *s = &prof.step[i];
+        bool first = i == 0 || s->line != prof.step[i - 1u].line;
+        uint64_t ms = profile_step_ms(s, from);
+        uint32_t secs = ms / 1000u > UINT32_MAX ? UINT32_MAX : (uint32_t)(ms / 1000u);
+
+        if (first) {
+            n_step_rows++;
+        }
+        row_of_step[i] = (uint8_t)(n_step_rows - 1u);
+        if (first || s->kind == PROFILE_HOLD) {
+            char *p = step_text[n_step_rows - 1u];
+
+            switch (s->kind) {
+            case PROFILE_HOLD:
+                p = put_whole_c(put_str(p, "hold "), s->target_dc);
+                put_mmss(put_str(p, " "), secs);
+                break;
+            case PROFILE_WAIT:
+                put_whole_c(put_str(p, "cool to "), s->target_dc);
+                break;
+            case PROFILE_FAN:
+                put_str(put_int(put_str(p, "fan "), (int32_t)s->arg), "%");
+                break;
+            case PROFILE_BEEP:
+                put_str(p, "beep");
+                break;
+            case PROFILE_LED:
+                put_str(p, "light");
+                break;
+            default:                                    /* a ramp, by rate or by time, and the jump of a K203 R0 */
+                p = put_str(p, s->target_dc >= from ? "up to " : "cool ");
+                p = put_whole_c(p, s->target_dc);
+                put_mmss(put_str(p, " "), secs);
+                break;
+            }
+            step_rows[n_step_rows - 1u].text = step_text[n_step_rows - 1u];
+            step_rows[n_step_rows - 1u].bad = false;
+        }
+        if (profile_has_target(s->kind)) {
+            from = s->target_dc;
+        }
     }
 }
 
-/* What line 3 says when the heating is refused or stopped, by enum regulator_fault. */
-static const char *const fault_text[] = {
-    [REGULATOR_NO_PLATE] = "No plate", [REGULATOR_OVER_TURN] = "Over turn", [REGULATOR_BODY_HOT] = "Body hot",
-    [REGULATOR_LOW_VOLTAGE] = "Low voltage", [REGULATOR_NO_TILT] = "No tilt sensor",
+/*
+ * prof holds a profile to show or to start: the one of the selected row while nothing heats, with prof_plan worked
+ * out for the module in the socket, or the one of the run going, which owns prof and prof_plan from its start.
+ * False when there is no profile: no file selected, or one that does not parse.
+ */
+static bool profile_ready(void)
+{
+    if (state == UI_RUNNING) {
+        if (mode != UI_PROFILE) {
+            return false;
+        }
+        build_step_rows(run_start_dc);
+        return true;
+    }
+    if (sel_file() == 0 || !sel_file()->valid) {
+        prof_file = NO_FILE;
+        n_step_rows = 0;
+        return false;
+    }
+    if (prof_file != sel_row - 1u) {
+        prof_file = NO_FILE;
+        n_step_rows = 0;
+        if (!disk_load(sel_row - 1u, &prof)) {
+            return false;
+        }
+        prof_file = sel_row - 1u;
+    }
+    chart_plan_of(&prof_plan, &prof, measured_dc(), MIN_DC, max_dc());
+    build_step_rows(measured_dc());
+    return true;
+}
+
+/* Why no start can work, in the words of docs/UI.md 5, or NULL: known without a press, so start is not offered. */
+static const char *start_block(void)
+{
+    if (sensed.m.cls == MODULE_NONE) {
+        return "Put a plate on to start";
+    }
+    if (sensed.m.cls != MODULE_PLATE) {
+        return "This tip cannot heat yet";
+    }
+    if (sensed.source != SOURCE_DC) {
+        return "USB power cannot heat";
+    }
+    if (sensed.vin_mv < REGULATOR_VIN_MIN_MV) {
+        return "Power too low to heat";
+    }
+    return 0;
+}
+
+/* The same for the program of the selected row: it did not parse, or a step asks for more than this plate can do. */
+static const char *program_block(void)
+{
+    static char text[BAR_LEN];
+    const struct disk_file *f = sel_file();
+
+    if (f == 0) {
+        return 0;
+    }
+    if (!f->valid || prof_file != sel_row - 1u) {
+        char *p = put_str(text, "Bad program");
+
+        if (f->err_line != 0) {
+            put_int(put_str(p, ", line "), (int32_t)f->err_line);
+        }
+        return text;
+    }
+    if (prof_plan.too_hot_line != 0) {
+        put_str(put_int(put_str(text, "Line "), (int32_t)prof_plan.too_hot_line), " asks too much heat");
+        return text;
+    }
+    if (prof_plan.too_long_line != 0) {         /* the other refusal of profile_start (fw/app/profile.c) */
+        put_str(put_int(put_str(text, "Line "), (int32_t)prof_plan.too_long_line), " takes too long");
+        return text;
+    }
+    return 0;
+}
+
+/*
+ * Whether the screen offers start for what is selected now: docs/UI.md 5 takes the start icon away rather than
+ * refuse the press. prof_ok is what profile_ready() said this pass, so nothing reads a plan older than it.
+ */
+static bool can_start(bool prof_ok)
+{
+    if (start_block() != 0) {
+        return false;
+    }
+    if (screen_now == SCREEN_MANUAL || (screen_now == SCREEN_LIST && sel_row == 0)) {
+        return true;
+    }
+    return prof_ok && program_block() == 0;
+}
+
+/* Why a start was refused in the moment of the press, as docs/UI.md 5 words it, by enum regulator_fault. */
+static const char *const refusal_text[] = {
+    [REGULATOR_OK] = "", [REGULATOR_NO_PLATE] = "No plate contact", [REGULATOR_OVER_TURN] = "Tipped over",
+    [REGULATOR_BODY_HOT] = "Too hot inside", [REGULATOR_LOW_VOLTAGE] = "Power too low to heat",
+    [REGULATOR_NO_TILT] = "Tilt sensor is dead",
 };
 
-static void stop_run(const char *reason)
+/* The screen a protection leaves (docs/UI.md 5): what happened, and what to do about it; NULL asks for "Ran 3 min". */
+static const struct {
+    const char *title;
+    const char *advice;
+} fault_screen[] = {
+    [REGULATOR_OK] = { "Stopped", 0 },
+    [REGULATOR_NO_PLATE] = { "Lost the plate", "Check it is seated" },
+    [REGULATOR_OVER_TURN] = { "Tipped over", "Put it flat and try again" },
+    [REGULATOR_BODY_HOT] = { "Too hot inside", "Let it cool down" },
+    [REGULATOR_LOW_VOLTAGE] = { "Power dropped", "Check the power supply" },
+    [REGULATOR_NO_TILT] = { "Tilt sensor went quiet", 0 },
+};
+
+/* Beeps the main loop is to sound, on top of the ones the profile asks for. */
+static uint8_t beeps_wanted;
+
+/*
+ * The run is over, and the screen of docs/UI.md 5 says how: the heater off, the run's log file closed, and the title
+ * and message the end screen keeps until a tap takes it away. advice NULL asks for "Ran 3 min"; a run that ended
+ * badly also leaves its cause on the screen of manual heating, until the next start (docs/UI.md 5), which a stop by
+ * the owner's own hand does not.
+ */
+static void end_run(const char *title, const char *advice, uint16_t color, bool fault)
 {
+    run_s = (ticks_ms - run_start_ms) / 1000u;
     regulator_stop();
     state = UI_IDLE;
-    put_str(notice, reason);
-    log_printf("run stopped%s%s\n", reason[0] != '\0' ? ": " : "", reason);
+    screen_now = SCREEN_END;
+    end_color = color;
+    put_name(end_title, title, sizeof end_title - 1u);
+    if (advice != 0) {
+        put_name(end_msg, advice, sizeof end_msg - 1u);
+    } else {
+        put_span(put_str(end_msg, "Ran "), run_s);
+    }
+    notice[0] = '\0';
+    last_fault[0] = '\0';
+    if (fault) {
+        put_name(last_fault, title, sizeof last_fault - 1u);
+    }
+    log_printf("run over: %s / %s\n", end_title, end_msg);
     runlog_end();
+}
+
+/* A protection, a module gone or an accelerometer that went quiet: one beep and the red screen of docs/UI.md 5. */
+static void fault_run(const char *title, const char *advice)
+{
+    beeps_wanted++;
+    end_run(title, advice, LCD_RED, true);
 }
 
 static void start_run(void)
@@ -323,45 +567,55 @@ static void start_run(void)
     uint32_t now = ticks_ms;
     uint32_t log_from = noinit.log.head;    /* the run's file holds the log from here on, the start itself included */
     enum regulator_fault refusal;
+    const char *block = start_block();
+    enum ui_mode want = screen_now == SCREEN_MANUAL ? UI_HOLD
+                      : screen_now == SCREEN_STEPS ? UI_PROFILE
+                      : sel_row == 0 ? UI_HOLD : UI_PROFILE;
 
-    if (sensed.m.cls == MODULE_NONE) {
-        put_str(notice, "No module");
+    notice[0] = '\0';                       /* the red line of docs/UI.md 5 stands until this, the next attempt */
+    last_fault[0] = '\0';
+    if (block != 0) {
+        put_name(notice, block, sizeof notice - 1u);
         return;
     }
-    if (sensed.m.cls != MODULE_PLATE) {
-        put_str(notice, "Adapter: no heat");
-        return;
-    }
-    if (mode == UI_PROFILE) {
-        unsigned line = 0;
+    if (want == UI_PROFILE) {
+        unsigned line;
 
-        if (disk_count() == 0) {
-            put_str(notice, "No files");
-            return;
-        }
-        if (!disk_file(selected)->valid || !disk_load(selected, &prof)) {
-            set_notice_bad_file(disk_file(selected)->valid ? prof.err_line : disk_file(selected)->err_line);
+        if (!profile_ready() || (block = program_block()) != 0) {
+            put_name(notice, block != 0 ? block : "Bad program", sizeof notice - 1u);
             return;
         }
         /* The runner waits for the temperature of a plate; a module whose temperature we cannot read yet
          * would walk the profile by time. Only a plate reaches this line, the rest is refused above. */
         line = profile_start(&run, &prof, MIN_DC, max_dc(), measured_dc(), sensed.m.cls == MODULE_PLATE, now);
         if (line != 0) {
-            put_int(put_str(notice, "Refused, line "), (int32_t)line);
+            put_str(put_int(put_str(notice, "Line "), (int32_t)line), " asks too much heat");
             return;
         }
         setpoint_dc = PROFILE_SETPOINT_OFF;
-        put_name(run_name, prof.name[0] != '\0' ? prof.name : disk_file(selected)->name, sizeof run_name - 1u);
+        put_name(run_name, prof.name[0] != '\0' ? prof.name : sel_file()->name, sizeof run_name - 1u);
     }
     /* The last checks, before the heater is armed: the DC jack at 8 V or more, the tilt sensor, R in idle. */
     refusal = regulator_start(sensed.m.subtype, now);
     if (refusal != REGULATOR_OK) {
-        put_str(notice, fault_text[refusal]);
+        put_name(notice, refusal_text[refusal], sizeof notice - 1u);
         return;
     }
+    mode = want;
     run_module = sensed.m;
     run_start_ms = now;
+    run_start_dc = measured_dc();
     state = UI_RUNNING;
+    screen_now = want == UI_HOLD ? SCREEN_MANUAL : SCREEN_RUN;
+    steps_view = 0;
+    followed_row = 0xFFu;
+    if (want == UI_HOLD) {
+        chart_start_manual(run_start_dc, hold_dc, now);
+    } else {
+        chart_plan_of(&prof_plan, &prof, run_start_dc, MIN_DC, max_dc());
+        chart_start_profile(&prof, &prof_plan, run_start_dc, now);
+        build_step_rows(run_start_dc);
+    }
     /* Nothing may write the volume for the length of the run, and the host is not waiting for an answer any more:
      * what it staged before the run is dropped here rather than carried out when the run ends. */
     if (disk_put_drop()) {
@@ -377,43 +631,143 @@ static void start_run(void)
     log_printf("run started\n");
 }
 
+/* Open a screen; the red line of a refusal belongs to the screen it was refused on. */
+static void go(enum screen_id to)
+{
+    if (to != screen_now) {
+        notice[0] = '\0';
+    }
+    screen_now = to;
+    if (to == SCREEN_STEPS) {
+        steps_view = 0;
+        followed_row = 0xFFu;               /* the page is to find the running step again, wherever it has got to */
+    }
+}
+
+/* The page of a list follows its selection: SCREEN_ROWS_SEEN rows are on the glass at once. */
+static uint8_t page_of(uint8_t view, uint8_t at, unsigned n)
+{
+    unsigned last = n > SCREEN_ROWS_SEEN ? n - SCREEN_ROWS_SEEN : 0;
+
+    if (view > last) {
+        view = (uint8_t)last;
+    }
+    if (at < view) {
+        return at;
+    }
+    if (at >= view + SCREEN_ROWS_SEEN) {
+        return (uint8_t)(at - (SCREEN_ROWS_SEEN - 1u));
+    }
+    return view;
+}
+
+/* The list is a ring: off the last row a tap lands on the first, and off the first on the last. */
+static void move_sel(int step)
+{
+    int n = (int)list_count();
+    int at = (int)sel_row + step;
+
+    sel_row = (uint8_t)(at < 0 ? n - 1 : at >= n ? 0 : at);
+    list_view = page_of(list_view, sel_row, list_count());
+}
+
+/* The steps screen has no cursor of its own: a tap scrolls its page (docs/UI.md 5). */
+static void scroll_steps(int step)
+{
+    int at = (int)steps_view + step;
+    int last = n_step_rows > SCREEN_ROWS_SEEN ? (int)n_step_rows - (int)SCREEN_ROWS_SEEN : 0;
+
+    steps_view = (uint8_t)(at < 0 ? 0 : at > last ? last : at);
+}
+
+static void set_hold(int step)
+{
+    hold_dc = (int16_t)(hold_dc + step);
+    clamp_hold();
+    if (state == UI_RUNNING && mode == UI_HOLD) {
+        chart_manual_set(hold_dc);
+    }
+}
+
+/* A hold of the left button on the list: the setpoint of manual heating, or the steps of a program. */
+static void open_row(void)
+{
+    if (sel_row == 0) {
+        go(SCREEN_MANUAL);
+    } else if (profile_ready()) {
+        go(SCREEN_STEPS);
+    }
+}
+
+/* One button event on the screen that is open: the table of docs/UI.md 6 and nothing besides it. */
 static void press(uint8_t event)
 {
-    int step = event == BUTTON_B_SHORT ? 1 : -1;
+    bool running = state == UI_RUNNING;
 
-    switch (event) {
-    case BUTTON_A_SHORT:
-    case BUTTON_B_SHORT:
-        if (mode == UI_HOLD) {
-            hold_dc = (int16_t)(hold_dc + step * HOLD_STEP_DC);
-            clamp_hold();
-        } else if (state == UI_IDLE && (int)selected + step >= 0 && (int)selected + step < (int)disk_count()) {
-            selected = (unsigned)((int)selected + step);
+    switch (screen_now) {
+    case SCREEN_LIST:
+        switch (event) {
+        case BUTTON_A_SHORT: move_sel(-1); break;
+        case BUTTON_B_SHORT: move_sel(1); break;
+        case BUTTON_A_LONG:  open_row(); break;
+        case BUTTON_B_LONG:  start_run(); break;
+        default:             break;
         }
         break;
-    case BUTTON_A_LONG:
-        if (state == UI_IDLE) {
-            mode = mode == UI_HOLD ? UI_PROFILE : UI_HOLD;
+    case SCREEN_MANUAL:
+        switch (event) {
+        case BUTTON_A_SHORT: set_hold(-HOLD_STEP_DC); break;
+        case BUTTON_B_SHORT: set_hold(HOLD_STEP_DC); break;
+        case BUTTON_A_LONG:
+            if (!running) {                             /* no leaving a run for the list */
+                go(SCREEN_LIST);
+            }
+            break;
+        case BUTTON_B_LONG:
+            if (running) {
+                end_run("Stopped by hand", 0, LCD_RED, false);
+            } else {
+                start_run();
+            }
+            break;
+        default:
+            break;
         }
         break;
-    case BUTTON_B_LONG:
-        if (state == UI_RUNNING) {
-            stop_run("");
-        } else {
-            start_run();
+    case SCREEN_STEPS:
+        switch (event) {
+        case BUTTON_A_SHORT: scroll_steps(-1); break;
+        case BUTTON_B_SHORT: scroll_steps(1); break;
+        case BUTTON_A_LONG:  go(running ? SCREEN_RUN : SCREEN_LIST); break;
+        case BUTTON_B_LONG:
+            if (running) {
+                end_run("Stopped by hand", 0, LCD_RED, false);
+            } else {
+                start_run();
+            }
+            break;
+        default:
+            break;
+        }
+        break;
+    case SCREEN_RUN:
+        if (event == BUTTON_A_SHORT) {
+            go(SCREEN_STEPS);
+        } else if (event == BUTTON_B_LONG) {
+            end_run("Stopped by hand", 0, LCD_RED, false);
+        }
+        break;
+    case SCREEN_END:
+        if (event == BUTTON_A_SHORT || event == BUTTON_B_SHORT) {
+            go(SCREEN_LIST);                               /* any tap goes home; the holds do nothing here */
         }
         break;
     }
 }
 
-/* One poll's events, each button event in its turn; any event ends the DONE screen and does nothing else. */
+/* One poll's events, each button event in its turn. */
 static void handle_events(uint8_t events)
 {
-    notice[0] = '\0';
-    if (state == UI_DONE) {
-        state = UI_IDLE;
-        return;
-    }
     for (uint8_t bit = 1; bit <= BUTTON_B_LONG; bit = (uint8_t)(bit << 1)) {
         if ((events & bit) != 0) {
             press(bit);
@@ -450,16 +804,19 @@ static void run_profile(void)
         enum profile_state st = profile_tick(&run, now, measured_dc(), &setpoint_dc);
 
         if (st == PROFILE_TOO_SLOW) {
-            char reason[LINE_LEN];
+            char title[BAR_LEN], msg[BAR_LEN];
+            unsigned row = run.idx < PROFILE_MAX_STEPS ? row_of_step[run.idx] + 1u : 1u;
 
-            put_str(put_int(put_str(reason, "Step "), (int32_t)run.idx + 1), " too slow");
-            stop_run(reason);
+            /* The step is named as the title bar names it, by its G-code line, and the run beeps once (profile.c). */
+            put_str(put_int(put_str(title, "Step "), (int32_t)row), " was too slow");
+            put_whole_c(put_str(msg, "It stuck at "), measured_dc());
+            end_run(title, msg, LCD_RED, true);
         } else if (st == PROFILE_FINISHED) {
-            regulator_stop();
-            run_s = (now - run_start_ms) / 1000u;
-            state = UI_DONE;
-            log_printf("run done\n");
-            runlog_end();
+            char title[BAR_LEN], msg[BAR_LEN];
+
+            put_str(put_name(title, run_name, SCREEN_BAR_CHARS - 8u), " is done");
+            put_span(put_str(msg, "Took "), (now - run_start_ms) / 1000u);
+            end_run(title, msg, LCD_GREEN, false);
         }
     }
 }
@@ -491,18 +848,19 @@ static void drive_heater(void)
     regulator_tick(now);
     fault = regulator_check(now);
     if (fault != REGULATOR_OK) {
-        stop_run(fault_text[fault]);
+        fault_run(fault_screen[fault].title, fault_screen[fault].advice);
     }
 }
 
 static void sound_beeps(void)
 {
-    for (uint8_t n = run.beeps; n != 0; n--) {
+    for (uint8_t n = (uint8_t)(run.beeps + beeps_wanted); n != 0; n--) {
         iwdg_kick();
         beep();
         delay_ms(100);
     }
     run.beeps = 0;
+    beeps_wanted = 0;
 }
 
 /* Read the module and the sensors; a run does not outlive its module. */
@@ -523,102 +881,234 @@ static void read_sensors(void)
 
     clamp_hold();
     if (state == UI_RUNNING && !module_same(&sensed.m, &run_module)) {
-        stop_run(sensed.m.cls == MODULE_NONE ? "Module lost" : "Module changed");
+        fault_run(sensed.m.cls == MODULE_NONE ? "The plate was removed" : "The plate was changed", 0);
     }
 }
 
-/* What line 3 calls a step that is past its planned time, by enum profile_phase. */
-static const char *const phase_text[] = {
-    [PROFILE_PHASE_REACH] = "Reach ", [PROFILE_PHASE_SETTLE] = "Settle ", [PROFILE_PHASE_HOLD] = "Hold ",
-};
-
-/* Line 3 then: the target and the seconds left of the limit, the settle or the hold. */
-static void put_phase(char *line, uint8_t phase)
+/* Whole seconds of the planned time of the run that is left; a run that waits for the plate takes longer. */
+static uint32_t planned_left_s(void)
 {
-    char *p = put_str(put_int(put_str(line, phase_text[phase]), run.prof->step[run.idx].target_dc / 10), "C ");
+    uint32_t done = chart_plan_until(&prof, run_start_dc, run.idx);
+    uint32_t in_step = ticks_ms - run.t0_ms;
 
-    put_str(put_int(p, (int32_t)((run.left_ms + 999u) / 1000u)), "s");
+    done += in_step < run.dur_ms ? in_step : run.dur_ms;
+    return prof_plan.total_ms > done ? (prof_plan.total_ms - done + 999u) / 1000u : 0;
 }
 
-/* The six lines, as the screen shows them. */
-static void compose(char lines[LINES][LINE_LEN])
+/*
+ * The message bar of a running profile (docs/UI.md 5): what the step is doing on the left, and on the right how much
+ * of the planned time is left -- except while a step is past its planned time, where the right side counts down to
+ * the moment the run gives up, and during a K201 wait, which the plan never counted. A run whose plan is used up
+ * while it still waits for the plate says nothing on the right: "0 s left" would be a lie, and the run goes on.
+ */
+static void run_message(void)
 {
-    char *p;
-    uint32_t elapsed_s = state == UI_DONE ? run_s : (ticks_ms - run_start_ms) / 1000u;
-    const struct disk_file *f = disk_count() != 0 ? disk_file(selected) : NULL;
+    const struct profile_step *s = &prof.step[run.idx < prof.n_steps ? run.idx : 0];
+    uint32_t wait_s = (run.left_ms + 999u) / 1000u;
+    uint32_t left_s = planned_left_s();
 
-    if (sensed.m.cls == MODULE_PLATE && sensed.m.name_valid) {
-        p = put_name(put_str(lines[0], "Plate "), sensed.m.name, 16);
-        put_str(put_int(put_str(p, " ("), sensed.m.subtype), ")");
-    } else if (sensed.m.cls == MODULE_PLATE) {
-        put_str(lines[0], "Plate, EEPROM CRC bad");
-    } else if (sensed.m.cls != MODULE_NONE) {
-        put_str(put_str(lines[0], "Adapter "), module_adapter_name(sensed.m.cls));
-    } else {
-        put_str(lines[0], "No module");
+    bar_msg_right[0] = '\0';
+    if (left_s != 0u) {
+        put_str(put_span(bar_msg_right, left_s), " left");
     }
+    if (s->kind == PROFILE_WAIT) {
+        put_whole_c(put_str(bar_msg, "Cooling to "), s->target_dc);
+        bar_msg_right[0] = '\0';
+        return;
+    }
+    switch (run.phase) {
+    case PROFILE_PHASE_REACH:
+        put_whole_c(put_str(bar_msg, "Reaching "), s->target_dc);
+        put_mmss(put_str(bar_msg_right, "stops "), wait_s);
+        break;
+    case PROFILE_PHASE_SETTLE:
+        put_str(put_int(put_str(bar_msg, "Settling, "), (int32_t)wait_s), " s");
+        break;
+    case PROFILE_PHASE_HOLD:
+        put_str(put_int(put_str(bar_msg, "Holding, "), (int32_t)wait_s), " s");
+        break;
+    default:
+        put_whole_c(put_str(bar_msg, s->target_dc >= run.from_dc ? "Warming to " : "Cooling to "), s->target_dc);
+        break;
+    }
+}
 
+/* Which step of how many against the right edge of the title bar, as "4/5": the name of the program needs the rest. */
+static void put_step_of(char *p, unsigned row)
+{
+    p = put_int(p, (int32_t)row + 1);
+    put_int(put_str(p, "/"), (int32_t)n_step_rows);
+}
+
+/* The module against the right edge of the title bar: a plate's own name, or which adapter is in the socket. */
+static void put_module(char *p)
+{
     if (sensed.m.cls == MODULE_PLATE) {
-        p = put_tenths(put_str(lines[1], "Temp "), sensed.plate_dc);
-        put_str(put_tenths(put_str(p, "C NTC "), sensed.ntc_dc), "C");
-    } else {
-        put_str(lines[1], "Temp -");           /* PA3 is the adapter's id voltage, not an NTC */
+        if (sensed.m.name_valid) {
+            put_name(p, sensed.m.name, 10u);
+        }
+    } else if (sensed.m.cls != MODULE_NONE) {
+        put_str(p, module_adapter_name(sensed.m.cls));
     }
+}
 
-    if (mode == UI_HOLD) {
-        put_str(put_int(put_str(lines[2], "Hold "), hold_dc / 10), "C");
-    } else {
-        /* Once started, the profile is the copy in RAM: a rescan may have changed the list under it. */
-        const char *name = state != UI_IDLE ? run_name : f == NULL ? "-" : f->title[0] != '\0' ? f->title : f->name;
+/*
+ * The summary of a program, which the list and its steps both put in the message bar (docs/UI.md 5). The words of
+ * the layout there, "5 steps, up to 235C, 7 min", are 25 characters only while the counts are one digit; the bar
+ * holds 26 and cuts the rest, so "up to" goes and the worst case, "32 steps, 400C, 71582 min", is 25.
+ */
+static void put_summary(void)
+{
+    char *p = put_str(put_int(bar_msg, (int32_t)prof_plan.rows), " steps, ");
 
-        put_name(put_str(lines[2], "Prof: "), name, 20);
-    }
+    p = put_whole_c(p, prof_plan.peak_dc);
+    put_span(put_str(p, ", "), (prof_plan.total_ms + 999u) / 1000u);
+}
+
+/* The message bar of a program standing: the red line of the last refusal, what stops a start, or the summary. */
+static void program_message(struct screen *s, const char *block)
+{
+    const char *problem = program_block();
 
     if (notice[0] != '\0') {
-        put_str(lines[3], notice);
-    } else if (state == UI_DONE) {
-        put_time(put_str(lines[3], "Done "), elapsed_s);
-    } else if (state == UI_RUNNING && mode == UI_PROFILE && setpoint_dc == PROFILE_SETPOINT_OFF) {
-        put_str(put_int(put_str(lines[3], "Wait <= "), run.prof->step[run.idx].target_dc / 10), "C");
-    } else if (profile_running() && run.phase != PROFILE_PHASE_MOVE) {
-        put_phase(lines[3], run.phase);
-    } else if (state == UI_RUNNING) {
-        p = put_time(put_str(lines[3], "Run "), elapsed_s);
-        put_str(put_int(put_str(p, " set "), (mode == UI_HOLD ? hold_dc : setpoint_dc) / 10), "C");
-    } else if (mode == UI_HOLD) {
-        put_str(lines[3], "Ready");
-    } else if (f == NULL) {
-        put_str(lines[3], "No files");
-    } else if (!f->valid) {
-        p = put_str(lines[3], "Bad file");
-        if (f->err_line != 0) {
-            put_int(put_str(p, ", line "), f->err_line);
+        put_str(bar_msg, notice);
+        s->msg_color = LCD_RED;
+    } else if (block != 0) {
+        put_str(bar_msg, block);
+    } else if (problem != 0) {
+        put_str(bar_msg, problem);
+    } else {
+        put_summary();
+    }
+}
+
+/* The row of the step that runs, and the page of the steps screen moved to show it when the step changed. */
+static unsigned running_row(void)
+{
+    unsigned row = run.idx < PROFILE_MAX_STEPS ? row_of_step[run.idx] : 0;
+
+    if (row != followed_row) {
+        followed_row = (uint8_t)row;
+        steps_view = page_of(steps_view, (uint8_t)row, n_step_rows);
+    }
+    return row;
+}
+
+/* The screen that is open now (docs/UI.md 5), filled for screen.c to paint. */
+static void build_screen(struct screen *s)
+{
+    bool running = state == UI_RUNNING;
+    bool prof_ok = profile_ready();
+    const char *block = start_block();
+
+    /* The program of the steps screen may vanish when the host rewrites the disk; home is always there. */
+    if (screen_now == SCREEN_STEPS && !running && !prof_ok) {
+        screen_now = SCREEN_LIST;
+    }
+    bar_title[0] = bar_title_right[0] = bar_msg[0] = bar_msg_right[0] = '\0';
+    *s = (struct screen){ 0 };
+    s->id = screen_now;
+    s->running = running;
+    s->title_color = LCD_YELLOW;
+    s->msg_color = LCD_WHITE;
+    s->plate_known = sensed.m.cls == MODULE_PLATE;
+    s->plate_dc = (int16_t)sensed.plate_dc;
+    s->set_dc = hold_dc;
+    s->sel = -1;
+
+    switch (screen_now) {
+    case SCREEN_LIST: {
+        unsigned n = list_count();
+        const struct disk_file *f = sel_file();
+
+        for (unsigned i = 0; i < n && i < LIST_ROWS; i++) {
+            list_rows[i].text = i == 0 ? "Manual heating" : file_title(disk_file(i - 1u));
+            list_rows[i].bad = i != 0 && !disk_file(i - 1u)->valid;
         }
-    } else {
-        p = put_int(put_str(lines[3], "File "), (int32_t)selected + 1);
-        put_int(put_str(p, "/"), (int32_t)disk_count());
+        s->rows = list_rows;
+        s->n_rows = (uint8_t)(n < LIST_ROWS ? n : LIST_ROWS);
+        list_view = page_of(list_view, sel_row, n);
+        s->view = list_view;
+        s->sel = (int8_t)sel_row;
+        s->can_start = can_start(prof_ok);
+        put_name(bar_title, f != 0 ? file_title(f) : "Manual heating", SCREEN_BAR_CHARS);
+        if (f != 0) {
+            program_message(s, block);
+        } else if (notice[0] != '\0') {
+            put_str(bar_msg, notice);
+            s->msg_color = LCD_RED;
+        } else if (block != 0) {
+            put_str(bar_msg, block);
+        } else if (disk_count() == 0) {
+            put_str(bar_msg, "Copy a .gcode file by USB");    /* the list is never empty, but the disk may be */
+        } else {
+            put_str(put_whole_c(put_str(bar_msg, "Heats to "), hold_dc), ", set by hand");
+        }
+        break;
     }
+    case SCREEN_MANUAL:
+        put_str(bar_title, "Manual heating");
+        put_module(bar_title_right);
+        s->can_start = can_start(prof_ok);
+        if (running) {
+            s->chart = chart_data();
+            if (sensed.plate_dc > hold_dc + MANUAL_TOL_DC) {
+                put_whole_c(put_str(bar_msg, "Cooling to "), hold_dc);
+            } else if (sensed.plate_dc < hold_dc - MANUAL_TOL_DC) {
+                put_whole_c(put_str(bar_msg, "Heating to "), hold_dc);
+            } else {
+                put_str(bar_msg, "At temperature");
+                s->msg_color = LCD_GREEN;
+            }
+            /* No limit of time in this mode (docs/SPEC.md 1), so the right side counts up, not down. */
+            put_span(put_str(bar_msg_right, "for "), (ticks_ms - run_start_ms) / 1000u);
+        } else if (notice[0] != '\0' || last_fault[0] != '\0') {
+            put_str(bar_msg, notice[0] != '\0' ? notice : last_fault);
+            s->msg_color = LCD_RED;
+        } else if (block != 0) {
+            put_str(bar_msg, block);
+        } else {
+            put_str(bar_msg, "Ready to heat");
+        }
+        break;
+    case SCREEN_STEPS:
+        s->rows = step_rows;
+        s->n_rows = n_step_rows;
+        s->can_start = can_start(prof_ok);
+        if (running) {
+            unsigned row = running_row();
 
-    if (profile_running()) {
-        p = put_int(put_str(lines[4], "Step "), run.idx < run.prof->n_steps ? run.idx + 1 : run.prof->n_steps);
-        p = put_int(put_str(p, "/"), run.prof->n_steps);
-        p = put_str(put_int(put_str(p, " fan "), fan_applied), "%");
-        put_str(put_int(put_str(p, " heat "), regulator_output_pct()), "%");
-    } else if (state == UI_RUNNING) {
-        p = put_str(put_int(put_str(lines[4], "Fan "), fan_applied), "% heat ");
-        put_str(put_int(p, regulator_output_pct()), "%");
-    } else {
-        p = put_str(put_int(put_str(lines[4], "Fan "), fan_applied), "% VIN ");
-        put_str(put_int(p, (int32_t)sensed.vin_mv), "mV");
-    }
+            s->sel = (int8_t)row;
+            put_name(bar_title, run_name, SCREEN_BAR_CHARS);
+            put_step_of(bar_title_right, row);
+            run_message();
+        } else {
+            const struct disk_file *f = sel_file();
 
-    if (state == UI_DONE) {
-        put_str(lines[5], "Any button: back");
-    } else if (state == UI_RUNNING) {
-        put_str(lines[5], mode == UI_HOLD ? "A-5 B+5 hB:stop" : "hB:stop");
-    } else {
-        put_str(lines[5], mode == UI_HOLD ? "A-5 B+5 hA:mode hB:run" : "A< B> hA:mode hB:run");
+            put_name(bar_title, f != 0 ? file_title(f) : "", SCREEN_BAR_CHARS);
+            program_message(s, block);
+        }
+        steps_view = page_of(steps_view, steps_view, n_step_rows);
+        s->view = steps_view;
+        break;
+    case SCREEN_RUN:
+        put_name(bar_title, run_name, SCREEN_BAR_CHARS);
+        put_step_of(bar_title_right, running_row());
+        run_message();
+        s->chart = chart_data();
+        break;
+    case SCREEN_END:
+        put_str(bar_title, end_title);
+        put_str(bar_msg, end_msg);
+        s->title_color = end_color;
+        s->msg_color = end_color;
+        s->chart = chart_data();
+        break;
     }
+    s->title = bar_title;
+    s->title_right = bar_title_right[0] != '\0' ? bar_title_right : 0;
+    s->msg = bar_msg;
+    s->msg_right = bar_msg_right[0] != '\0' ? bar_msg_right : 0;
 }
 
 static bool same_text(const char *a, const char *b)
@@ -630,22 +1120,85 @@ static bool same_text(const char *a, const char *b)
     return *a == *b;
 }
 
-/* Put the six lines on the screen and, when they differ from the last ones logged, into the log. */
+/*
+ * One bar as the glass shows it: the right part against the right edge, cut to the width of the bar, and the left
+ * part cut where that one begins and a blank before it -- the arithmetic of bar() in fw/app/screen.c. The log is
+ * read instead of the glass, so it has to lose the same characters the glass loses.
+ */
+static char *put_bar(char *p, const char *left, const char *right)
+{
+    unsigned rl = 0;
+    unsigned room;
+
+    while (right != 0 && right[rl] != '\0' && rl < SCREEN_BAR_CHARS) {
+        rl++;
+    }
+    room = rl + 1u < SCREEN_BAR_CHARS ? SCREEN_BAR_CHARS - rl - 1u : 0u;
+    p = put_name(p, left != 0 ? left : "", rl != 0 ? room : SCREEN_BAR_CHARS);
+    if (rl != 0) {
+        p = put_name(put_str(p, " "), right, rl);
+    }
+    return p;
+}
+
+/*
+ * The screen as one line of the log: over USB that log is the only way to see what is on the glass, so every change
+ * of it goes in there, as the six lines of the screen before this one did. What is on the line is what the glass
+ * shows: which screen, both bars, the big temperature or the selected row, and the scales of the chart.
+ */
+static void log_screen(const struct screen *s)
+{
+    static const char *const name[] = {
+        [SCREEN_LIST] = "list", [SCREEN_MANUAL] = "manual", [SCREEN_STEPS] = "steps",
+        [SCREEN_RUN] = "run", [SCREEN_END] = "end",
+    };
+    char line[sizeof logged];
+    char *p = put_str(put_str(line, "scr "), name[s->id]);
+
+    /* Which of the two the right button offers, as the log words it: docs/UI.md 5 takes start away, it does not grey it. */
+    p = put_str(p, s->running ? " stop" : s->can_start ? " start" : "");
+    p = put_bar(put_str(p, " | "), s->title, s->title_right);
+    p = put_bar(put_str(p, " | "), s->msg, s->msg_right);
+    if (s->rows != 0) {
+        /* The page that is on the glass, from the row the view starts at, the selected one marked as docs/UI.md 2
+         * marks it: on the glass it is drawn inverted, here it carries the '>' of the layouts of docs/UI.md 5. */
+        p = put_int(put_str(p, " | "), (int32_t)s->n_rows);
+        p = put_str(p, " rows:");
+        for (unsigned r = 0; r < SCREEN_ROWS_SEEN && s->view + r < s->n_rows; r++) {
+            unsigned i = s->view + r;
+
+            p = put_str(p, (int)i == s->sel ? " >" : " ");
+            p = put_name(p, s->rows[i].text, SCREEN_ROW_CHARS);
+        }
+    } else if (s->plate_known) {
+        p = put_whole_c(put_str(p, " | "), s->plate_dc);
+    } else {
+        p = put_str(p, " | --C");
+    }
+    if (s->chart != 0) {
+        p = put_int(put_str(p, " | chart "), (int32_t)chart_filled());
+        p = put_int(put_str(p, " cols, "), (int32_t)chart_seconds_a_column());
+        p = put_int(put_str(p, " s/col, "), s->chart->lo);
+        p = put_int(put_str(p, "-"), s->chart->hi);
+        p = put_str(p, "C");
+    } else if (s->id == SCREEN_MANUAL) {
+        p = put_whole_c(put_str(p, " | set "), s->set_dc);
+    }
+    (void)p;
+    if (!same_text(line, logged)) {
+        log_printf("%lu s: %s\n", ticks_ms / 1000u, line);
+        put_str(logged, line);
+    }
+}
+
+/* Draw the screen that is open and, when it differs from the last one logged, put it in the log. */
 static void redraw(void)
 {
-    char lines[LINES][LINE_LEN];
-    char joined[sizeof logged];
-    char *p = joined;
+    struct screen s;
 
-    compose(lines);
-    for (unsigned i = 0; i < LINES; i++) {
-        lcd_text_line(i * 12u, &font_ter12b, lines[i], i == 0 ? LCD_YELLOW : i >= 4u ? LCD_CYAN : LCD_WHITE, LCD_BLACK);
-        p = put_str(i == 0 ? p : put_str(p, " | "), lines[i]);
-    }
-    if (!same_text(joined, logged)) {
-        log_printf("%lu s: %s\n", ticks_ms / 1000u, joined);
-        put_str(logged, joined);
-    }
+    build_screen(&s);
+    screen_draw(&s);
+    log_screen(&s);
 }
 
 static void log_sensors(void)
@@ -703,6 +1256,7 @@ int main(void)
     for (;;) {
         uint8_t events = buttons_take();
         enum ui_state state_before = state;
+        enum screen_id screen_before = screen_now;
         bool redraw_now = events != 0;
 
         iwdg_kick();
@@ -738,15 +1292,25 @@ int main(void)
         if (rescan && ticks_ms - last_write_ms >= DISK_SETTLE_MS) {
             rescan = false;
             disk_scan();
-            if (selected >= disk_count()) {
-                selected = disk_count() != 0 ? disk_count() - 1u : 0;
+            /* The list moved under the selection: read the file of the row again, and keep the row inside the list. */
+            prof_file = NO_FILE;
+            if (sel_row >= list_count()) {
+                sel_row = (uint8_t)(list_count() - 1u);
             }
+            list_view = page_of(list_view, sel_row, list_count());
             redraw_now = true;
         }
         if ((int32_t)(ticks_ms - next_report_ms) >= 0) {
             read_sensors();
             next_report_ms += REPORT_PERIOD_MS;
             redraw_now = true;
+            /* One sample of the plate a second, which the chart takes when the column it belongs to has none yet. */
+            if (state == UI_RUNNING) {
+                if (mode == UI_HOLD) {
+                    chart_manual_set(hold_dc);
+                }
+                chart_sample(measured_dc(), ticks_ms);
+            }
             if ((int32_t)(ticks_ms - next_sensor_log_ms) >= 0) {
                 log_sensors();
                 next_sensor_log_ms += SENSOR_LOG_MS;
@@ -756,7 +1320,7 @@ int main(void)
         drive_heater();
         update_outputs();
         sound_beeps();
-        if (redraw_now || state != state_before) {
+        if (redraw_now || state != state_before || screen_now != screen_before) {
             redraw();
         }
         /* Last, so the lines this pass logged are in the file before the next one starts. */

@@ -23,11 +23,10 @@ enum screen_id {
     SCREEN_END,                 /* a run that finished or was stopped: the title says which */
 };
 
-#define SCREEN_CHART_COLS   96u /* one sample a pixel column of the chart (docs/UI.md 4) */
+#define SCREEN_CHART_COLS   128u /* one sample a pixel column of the chart (docs/UI.md 4) */
 #define SCREEN_ROWS_SEEN    4u  /* rows of a list seen at once (docs/UI.md 2) */
-#define SCREEN_ROW_CHARS    15u /* of a row of a list; longer text is cut at the edge of the field */
+#define SCREEN_ROW_CHARS    21u /* of a row of a list; longer text is cut at the edge of the field */
 #define SCREEN_BAR_CHARS    26u /* of the title and the message together, the right part against the right edge */
-#define SCREEN_LABEL_CHARS  7u  /* of a button's label, turned 90 degrees down its column (docs/UI.md 3) */
 
 /* The temperature above which the big number turns red (0.1 C, docs/UI.md 5). */
 #define SCREEN_HOT_DC       500
@@ -46,9 +45,9 @@ struct screen_row {
  * only reads them, so the run owns the memory and the sampling.
  *
  * The application's part, which docs/UI.md 4 fixes: seconds a column are chosen at the start (the planned time of
- * the run divided by 80, rounded up, at least 1; 5 s for manual heating), plan[] is filled once from the list of
+ * the run divided by 107, rounded up, at least 1; 5 s for manual heating), plan[] is filled once from the list of
  * steps so the whole program is visible from the first second, and one sample of the plate goes into the newest
- * column of fact[] as the run goes on. A program that eats the 16 reserve columns doubles seconds a column, thins
+ * column of fact[] as the run goes on. A program that eats the 21 reserve columns doubles seconds a column, thins
  * both arrays through every other sample and halves fact_n and fact_head; manual heating, which has no planned end,
  * lets the ring wrap instead and the chart scrolls. lo and hi are the temperature axis in whole degrees, chosen at
  * the start and left alone (manual heating raises hi once if the setpoint goes above it).

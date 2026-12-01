@@ -20,10 +20,18 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "chart.h"
 #include "lcd.h"
+#include "profile.h"
 #include "screen.h"
 #include "board.h"
 #include "spi.h"
+
+/* profile.c logs what it parses and chart.c asks it; a picture needs none of that. */
+void log_printf(const char *fmt, ...)
+{
+    (void)fmt;
+}
 
 /* ---- the MCU the drawing code thinks it is talking to -------------------------------------------- */
 
@@ -154,121 +162,110 @@ uint8_t spi1_xfer(uint8_t out)
 /* ---- the program and the run every screen below shows -------------------------------------------- */
 
 /*
- * The stock reflow program of tools/ui-prototype.html, as the disk would hand it over: a ramp is K203, a hold K107.
- * One program for every run screen, so the chart, the rows of steps and the summary agree with each other.
+ * The stock reflow program of tools/ui-prototype.html, written as the disk would hold it: profile.c parses this very
+ * text and chart.c lays its plan out, so the curves below are the ones the plate itself would draw, on the scales it
+ * would choose. One program for every run screen, so the chart, the rows of steps and the summary agree.
  */
-enum step_kind { STEP_RAMP, STEP_HOLD };
+static const char reflow_gcode[] =
+    "P001 Stock reflow\n"
+    "K203 S150 M1\n"                                /* up to 150 C in a minute */
+    "K107 S165 M1\n"                                /* 165 C, held a minute */
+    "K203 S235 C20\n"                               /* up to the peak */
+    "K107 S235 C45\n"                               /* the peak, held 45 s */
+    "K203 S50 C235\n";                              /* back down to 50 C */
 
-struct step {
-    enum step_kind kind;
-    int target;                                     /* whole degrees */
-    int secs;                                       /* the planned time of the step */
-};
-
-static const struct step reflow[] = {
-    { STEP_RAMP, 150, 60 }, { STEP_HOLD, 165, 60 }, { STEP_RAMP, 235, 20 },
-    { STEP_HOLD, 235, 45 }, { STEP_RAMP, 50, 235 },
-};
-
-#define REFLOW_STEPS    (sizeof reflow / sizeof reflow[0])
 #define REFLOW_SECS     420u                        /* the planned time of the whole program */
-#define REFLOW_SPC      6u                          /* seconds a column: 420 / 80, rounded up (docs/UI.md 4) */
 #define AMBIENT         24                          /* the room, where every run below starts */
-#define MANUAL_SPC      5u                          /* seconds a column of manual heating (docs/UI.md 4) */
+#define AMBIENT_DC      (AMBIENT * 10)
 #define MANUAL_SET      100
+#define MANUAL_RAISED   140             /* where manual_long takes the setpoint half way through */
+#define MIN_DC          500                         /* the setpoint limits of a plate, as fw/app/main.c has them */
+#define PLATE_MAX_DC    3500
 
-static int16_t plan[SCREEN_CHART_COLS], fact[SCREEN_CHART_COLS];
-static struct screen_chart chart;
-
-/* The setpoint the program plans for second t, or -1 once it is over: the plan of docs/UI.md 4. */
-static int plan_at(int t)
-{
-    int from = AMBIENT, t0 = 0;
-
-    for (unsigned i = 0; i < REFLOW_STEPS; i++) {
-        if (t <= t0 + reflow[i].secs) {
-            if (reflow[i].kind == STEP_RAMP) {
-                return from + (reflow[i].target - from) * (t - t0) / reflow[i].secs;
-            }
-            return reflow[i].target;
-        }
-        t0 += reflow[i].secs;
-        from = reflow[i].target;
-    }
-    return -1;
-}
+static struct profile prof;
+static struct plan pl;
+static char summary[SCREEN_BAR_CHARS + 1u];
 
 /*
- * The plate answering a setpoint: it climbs no faster than a degree and a half a second and loses heat to the room,
- * so the measured line lags the plan where the plan climbs hardest, which is what the chart is for. Fills the first
- * cols columns of the chart and returns where the plate ends up, in 0.1 C.
+ * The plate answering the plan: it climbs no faster than a degree and a half a second and loses heat to the room, so
+ * the measured line lags the plan where the plan climbs hardest, which is what the chart is for. The setpoint it
+ * chases is read out of the plan chart.c laid out, and every second goes into chart_sample() on an invented clock,
+ * one a second, as the plate feeds it. Returns where the plate ends up, in 0.1 C.
  */
-static int run_chart(unsigned spc, unsigned cols, int manual_set)
+static void run_span(unsigned from_s, unsigned to_s, double *t)
+{
+    double t_c = *t;
+
+    for (unsigned sec = from_s; sec < to_s; sec++) {
+        const struct screen_chart *c = chart_data();
+        unsigned col = sec / chart_seconds_a_column();
+        int sp;
+        double loss = 0.0015 * (t_c - AMBIENT);
+        double rate = 1.5 * (1.0 - (t_c - AMBIENT) / 600.0);
+        double p = 0;
+
+        /* Past the width the plan has nothing more to say; chart.c has rescaled long before a run gets there. */
+        col = col < SCREEN_CHART_COLS ? col : SCREEN_CHART_COLS - 1u;
+        sp = c->plan[col] == SCREEN_PLAN_NONE ? -1 : c->plan[col];
+        if (sp > 0) {
+            p = 0.6 * ((double)sp - t_c) + loss;
+            p = p < 0 ? 0 : (p > rate + loss ? rate + loss : p);
+        }
+        t_c += p - loss;
+        chart_sample((int16_t)(t_c * 10.0 + 0.5), sec * 1000u);
+    }
+    *t = t_c;
+}
+
+/* The same from the first second, for a chart that needs no setpoint changed half way. */
+static int run_seconds(unsigned secs)
 {
     double t_c = AMBIENT;
 
-    for (unsigned c = 0; c < cols; c++) {
-        for (unsigned s = 0; s < spc; s++) {
-            int sp = manual_set > 0 ? manual_set : plan_at((int)(c * spc + s));
-            double loss = 0.0015 * (t_c - AMBIENT);
-            double rate = 1.5 * (1.0 - (t_c - AMBIENT) / 600.0);
-            double p = 0;
-
-            if (sp > 0) {
-                p = 0.6 * ((double)sp - t_c) + loss;
-                p = p < 0 ? 0 : (p > rate + loss ? rate + loss : p);
-            }
-            t_c += p - loss;
-        }
-        fact[c] = (int16_t)(t_c + 0.5);
-    }
-    chart.plan = plan;
-    chart.fact = fact;
-    chart.fact_n = chart.fact_head = (uint8_t)cols;
+    run_span(0, secs, &t_c);
     return (int)(t_c * 10.0 + 0.5);
 }
 
-/* The program's chart: the plan of the whole run from the first second, and cols columns of the plate answering it. */
-static int chart_of_program(unsigned cols)
+/* The program's chart: the plan of the whole run from the first second, and secs of the plate answering it. */
+static int chart_of_program(unsigned secs)
 {
-    for (unsigned c = 0; c < SCREEN_CHART_COLS; c++) {
-        int v = plan_at((int)(c * REFLOW_SPC));
-
-        plan[c] = v < 0 ? SCREEN_PLAN_NONE : (int16_t)v;
-    }
-    chart.lo = 20;                                  /* 20 C or the plate at the start, down to a ten */
-    chart.hi = 260;                                 /* the peak plus a tenth of the span, up to a ten */
-    return run_chart(REFLOW_SPC, cols, 0);
+    chart_start_profile(&prof, &pl, AMBIENT_DC, 0);
+    return run_seconds(secs);
 }
 
 /* Manual heating has no plan: the dotted line is the setpoint across the whole width (docs/UI.md 4). */
-static int chart_of_manual(unsigned cols)
+static int chart_of_manual(unsigned secs)
 {
-    for (unsigned c = 0; c < SCREEN_CHART_COLS; c++) {
-        plan[c] = (int16_t)MANUAL_SET;
-    }
-    chart.lo = 20;
-    chart.hi = MANUAL_SET + 20;
-    return run_chart(MANUAL_SPC, cols, MANUAL_SET);
+    chart_start_manual(AMBIENT_DC, MANUAL_SET * 10, 0);
+    return run_seconds(secs);
 }
 
-/* The rows of docs/UI.md 5: what each step of the program will do, in words, 15 characters of them. */
-static struct screen_row step_rows[REFLOW_STEPS];
-
-static void fill_step_rows(void)
+/*
+ * Manual heating long enough for the ring to wrap, with the setpoint raised on the way: without the raise the plate
+ * stands on its setpoint and the measured line covers the dotted one pixel for pixel, so neither the dotted setpoint
+ * nor the scrolling would be visible in the picture at all.
+ */
+static int chart_of_manual_long(unsigned secs, unsigned raise_at)
 {
-    static char text[REFLOW_STEPS][SCREEN_ROW_CHARS + 1u];
-    int prev = -1000;
+    double t_c = AMBIENT;
 
-    for (unsigned i = 0; i < REFLOW_STEPS; i++) {
-        const struct step *st = &reflow[i];
-        const char *verb = st->kind == STEP_HOLD ? "hold" : (st->target >= prev ? "up to" : "cool");
-
-        snprintf(text[i], sizeof text[i], "%s %dC %d:%02d", verb, st->target, st->secs / 60, st->secs % 60);
-        step_rows[i].text = text[i];
-        prev = st->target;
-    }
+    chart_start_manual(AMBIENT_DC, MANUAL_SET * 10, 0);
+    run_span(0, raise_at, &t_c);
+    chart_manual_set(MANUAL_RAISED * 10);
+    run_span(raise_at, secs, &t_c);
+    return (int)(t_c * 10.0 + 0.5);
 }
+
+/*
+ * The rows of docs/UI.md 5: what each step of the program will do, in the words fw/app/main.c writes for this very
+ * program -- a row for every G-code line that carries a step, a K107 reading as the hold it is.
+ */
+static const struct screen_row step_rows[] = {
+    { "up to 150C 1:00", false }, { "hold 165C 1:00", false }, { "up to 235C 0:20", false },
+    { "hold 235C 0:45", false }, { "cool 50C 3:55", false },
+};
+
+#define REFLOW_STEPS    (sizeof step_rows / sizeof step_rows[0])
 
 /* The home list: manual heating, then the programs of the disk, the last of which did not parse (docs/UI.md 5). */
 static const struct screen_row list_rows[] = {
@@ -277,8 +274,28 @@ static const struct screen_row list_rows[] = {
 };
 
 #define LIST_ROWS       (sizeof list_rows / sizeof list_rows[0])
-#define REFLOW_SUMMARY  "5 steps, up to 235C, 7 min"
 #define REFLOW_FULL     "Stock reflow for 1.6mm PCB"
+
+/*
+ * Parse the program and work its plan out once, as the list does when the selection lands on it: the summary below
+ * is then written from the numbers the plate would show, not from numbers typed in here.
+ */
+static int read_program(void)
+{
+    if (!profile_parse(reflow_gcode, sizeof reflow_gcode - 1u, &prof)) {
+        fprintf(stderr, "screens: the program does not parse, line %u\n", prof.err_line);
+        return 1;
+    }
+    chart_plan_of(&pl, &prof, AMBIENT_DC, MIN_DC, PLATE_MAX_DC);
+    if (pl.rows != REFLOW_STEPS || pl.total_ms != REFLOW_SECS * 1000u) {
+        fprintf(stderr, "screens: the program is %u rows of %u ms, not %u rows of %u ms\n", pl.rows,
+                (unsigned)pl.total_ms, (unsigned)REFLOW_STEPS, REFLOW_SECS * 1000u);
+        return 1;
+    }
+    snprintf(summary, sizeof summary, "%u steps, %dC, %u min", pl.rows, (pl.peak_dc + 5) / 10,
+             ((unsigned)pl.total_ms / 1000u + 30u) / 60u);
+    return 0;
+}
 
 /* ---- the screens of docs/UI.md 5 ---------------------------------------------------------------- */
 
@@ -302,10 +319,11 @@ static void manual_heating(void)
         .id = SCREEN_MANUAL, .running = true,
         .title = "Manual heating", .title_right = "BS50_1", .title_color = LCD_YELLOW,
         .msg = "Heating to 100C", .msg_right = "for 1 min", .msg_color = LCD_WHITE,
-        .plate_known = true, .set_dc = MANUAL_SET * 10, .chart = &chart,
+        .plate_known = true, .set_dc = MANUAL_SET * 10,
     };
 
-    s.plate_dc = (int16_t)chart_of_manual(60u / MANUAL_SPC);
+    s.plate_dc = (int16_t)chart_of_manual(60u);
+    s.chart = chart_data();
     screen_draw(&s);
 }
 
@@ -341,7 +359,7 @@ static void list_home(void)
     struct screen s = {
         .id = SCREEN_LIST, .can_start = true,
         .title = REFLOW_FULL, .title_color = LCD_YELLOW,
-        .msg = REFLOW_SUMMARY, .msg_color = LCD_WHITE,
+        .msg = summary, .msg_color = LCD_WHITE,
         .rows = list_rows, .n_rows = LIST_ROWS, .view = 0, .sel = 1,
     };
 
@@ -380,7 +398,7 @@ static void program_steps(void)
     struct screen s = {
         .id = SCREEN_STEPS, .can_start = true,
         .title = REFLOW_FULL, .title_color = LCD_YELLOW,
-        .msg = REFLOW_SUMMARY, .msg_color = LCD_WHITE,
+        .msg = summary, .msg_color = LCD_WHITE,
         .rows = step_rows, .n_rows = REFLOW_STEPS, .view = 0, .sel = -1,
     };
 
@@ -392,12 +410,13 @@ static void program_run(void)
 {
     struct screen s = {
         .id = SCREEN_RUN, .running = true,
-        .title = "Stock reflow", .title_right = "step 4 of 5", .title_color = LCD_YELLOW,
-        .msg = "Holding, 42 s", .msg_right = "7 min left", .msg_color = LCD_WHITE,
-        .plate_known = true, .chart = &chart,
+        .title = "Stock reflow", .title_right = "4/5", .title_color = LCD_YELLOW,
+        .msg = "Holding, 42 s", .msg_right = "4 min left", .msg_color = LCD_WHITE,
+        .plate_known = true,
     };
 
-    s.plate_dc = (int16_t)chart_of_program(170u / REFLOW_SPC);
+    s.plate_dc = (int16_t)chart_of_program(170u);
+    s.chart = chart_data();
     screen_draw(&s);
 }
 
@@ -406,8 +425,8 @@ static void program_run_steps(void)
 {
     struct screen s = {
         .id = SCREEN_STEPS, .running = true,
-        .title = "Stock reflow", .title_right = "step 4 of 5", .title_color = LCD_YELLOW,
-        .msg = "Holding, 42 s", .msg_right = "7 min left", .msg_color = LCD_WHITE,
+        .title = "Stock reflow", .title_right = "4/5", .title_color = LCD_YELLOW,
+        .msg = "Holding, 42 s", .msg_right = "4 min left", .msg_color = LCD_WHITE,
         .rows = step_rows, .n_rows = REFLOW_STEPS, .view = 0, .sel = 3,
     };
 
@@ -421,10 +440,11 @@ static void program_done(void)
         .id = SCREEN_END,
         .title = "Stock reflow is done", .title_color = LCD_GREEN,
         .msg = "Took 7 min", .msg_color = LCD_GREEN,
-        .plate_known = true, .chart = &chart,
+        .plate_known = true,
     };
 
-    s.plate_dc = (int16_t)chart_of_program(REFLOW_SECS / REFLOW_SPC);
+    s.plate_dc = (int16_t)chart_of_program(REFLOW_SECS);
+    s.chart = chart_data();
     screen_draw(&s);
 }
 
@@ -435,10 +455,49 @@ static void program_stopped(void)
         .id = SCREEN_END,
         .title = "Lost the plate", .title_color = LCD_RED,
         .msg = "Check it is seated", .msg_color = LCD_RED,
-        .plate_known = true, .chart = &chart,
+        .plate_known = true,
     };
 
-    s.plate_dc = (int16_t)chart_of_program(102u / REFLOW_SPC);
+    s.plate_dc = (int16_t)chart_of_program(102u);
+    s.chart = chart_data();
+    screen_draw(&s);
+}
+
+/*
+ * Not a screen of docs/UI.md 5 but the same run screen carried past the reserve columns of docs/UI.md 4: the run has
+ * eaten them, so chart.c has doubled the seconds a column and thinned both curves, and the whole plan is still in
+ * view. Nothing else draws that, and it is the one moment the picture jumps.
+ */
+static void program_slow(void)
+{
+    struct screen s = {
+        .id = SCREEN_RUN, .running = true,
+        .title = "Stock reflow", .title_right = "5/5", .title_color = LCD_YELLOW,
+        .msg = "Cooling to 50C", .msg_right = 0, .msg_color = LCD_WHITE,
+        .plate_known = true,
+    };
+
+    s.plate_dc = (int16_t)chart_of_program(700u);
+    s.chart = chart_data();
+    screen_draw(&s);
+}
+
+/*
+ * The same for manual heating, which has no planned end: once the ring is full it wraps, a column a sample, and the
+ * chart scrolls instead of rescaling (docs/UI.md 4). Here it has wrapped twice, and the setpoint was raised 400 s
+ * before the picture, so the dotted setpoint, the step the plate made to catch it and the scrolling are all in view.
+ */
+static void manual_long(void)
+{
+    struct screen s = {
+        .id = SCREEN_MANUAL, .running = true,
+        .title = "Manual heating", .title_right = "BS50_1", .title_color = LCD_YELLOW,
+        .msg = "At temperature", .msg_right = "for 25 min", .msg_color = LCD_GREEN,
+        .plate_known = true, .set_dc = MANUAL_RAISED * 10,
+    };
+
+    s.plate_dc = (int16_t)chart_of_manual_long(1500u, 1100u);
+    s.chart = chart_data();
     screen_draw(&s);
 }
 
@@ -455,7 +514,7 @@ static void start_refused(void)
     screen_draw(&s);
 }
 
-/* Not a screen: every glyph of the big font (docs/UI.md 8), to be looked at next to ter-u32b.bdf. */
+/* Not a screen: every glyph of the big font (docs/UI.md 2), to be looked at next to ter-u32b.bdf. */
 static void sheet_big_font(void)
 {
     lcd_text_at(0, 0, LCD_WIDTH, 32u, &font_ter32b, "0123456789", LCD_WHITE, LCD_BLACK);
@@ -506,6 +565,8 @@ static const struct picture {
     { "program_done", program_done },
     { "program_stopped", program_stopped },
     { "start_refused", start_refused },
+    { "program_slow", program_slow },
+    { "manual_long", manual_long },
     { "big_font", sheet_big_font },
 };
 
@@ -513,7 +574,9 @@ int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
 
-    fill_step_rows();
+    if (read_program() != 0) {
+        return 1;
+    }
     for (unsigned i = 0; i < sizeof pictures / sizeof pictures[0]; i++) {
         blank();
         pictures[i].draw();
