@@ -30,7 +30,10 @@ The two buttons have nothing written on them, so the screen says what they do: a
 another under it for a hold, with a Morse dot or dash beneath each one. Three rules cover every screen - a tap
 moves, a hold on the left opens and goes back, a hold on the right starts and stops.
 
-Home is the list: its first row is heating by hand, the rows under it are the profiles on the disk.
+Home is the list: its first row is heating by hand, the rows under it are the profiles on the disk, and the last
+one is the settings - backlight, buzzer, the power limit of the DC jack, a thermocouple offset and whether the USB
+disk is there at all, plus a limit for USB-PD which does nothing until PD itself is written. They live in a flash page of their own, so they survive both a restart and a
+firmware update.
 
 <img src="docs/screens/list_home.png" width="320">
 
