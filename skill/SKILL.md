@@ -10,7 +10,8 @@ agent everything a person at the plate has: it presses the buttons, reads what t
 plate's disk and puts them back, and reads the log of the last heating run. Nothing here needs eyes on the device.
 
 `tools/mhp50.py` in the repository is the client (pyusb). It talks to the application; the loader answers the same
-way on its own USB id, which is how a plate with a broken application is reflashed.
+way on the same USB id, which is how a plate with a broken application is reflashed - `info` says which of the two
+picked up.
 
 ## Reaching the plate
 
@@ -36,7 +37,7 @@ Every time the screen changes, the firmware writes one line of the log describin
 message bar, the big number, and the rows or the chart. That line is the screen. Example of a run:
 
 ```
-1041 s: scr run stop | Leaded 215C 4/5 | Reaching 215C stops 5:04 | 133C | chart 44 cols, 3 s/col, 20-240C
+174 s: scr run stop | Stock reflow 3/3 | Reaching 165C stops 4:59 | 140C | chart 73 cols, 2 s/col, 20-180C
 ```
 
 `scr run stop` means the screen is the running program and the right button offers stop. The screens themselves, what
@@ -118,11 +119,13 @@ in it; nothing in this file is a licence to start one.
 When the word is given, a long press of the right button starts what is selected (`make press BUTTON=b LONG=1`), and
 the same press stops it. The firmware refuses a start it knows will not work and says why on the screen: an adapter
 in the socket (`This tip cannot heat yet`), power from USB-C (`USB power cannot heat`), the DC jack below 8 V
-(`Power too low to heat`), a silent accelerometer (`Tilt sensor is dead`), a heater resistance outside
-2.00-10.00 ohm (`Put a plate on to start`).
+(`Power too low to heat`), an empty socket (`Put a plate on to start`). Two more are only found at the press
+itself, when the plate is measured and the accelerometer asked, and they answer in red on the screen the start came
+from: a silent accelerometer (`Tilt sensor is dead`) and a heater resistance outside 2.00-10.00 ohm
+(`No plate contact`).
 
-The protections stop a run on their own and show the reason until the next start: `No plate contact`, `Tipped over`,
-`Too hot inside`, `Power dropped`, `The plate was removed`, `The plate was changed`. There is no time limit in
+The protections stop a run on their own and show the reason until the next start: `Lost the plate`, `Tipped over`,
+`Too hot inside`, `Power dropped`, `Tilt sensor went quiet`, `The plate was removed`, `The plate was changed`. There is no time limit in
 constant temperature - it heats until it is stopped.
 
 ## What never to do

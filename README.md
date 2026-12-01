@@ -10,20 +10,38 @@ OpenWare is a project to rewrite the bad firmware of Miniware's excellent hardwa
 
 Right now the repository holds a permanent USB loader and an application. It identifies the module in the socket (the
 plates by their 1-Wire EEPROM, the iron adapters by PA3) and reads the temperatures by the stock formulas. Any module
-works in one of two modes: a constant temperature set with the buttons (A and B, 5 °C a press), or a G-code profile
-picked from the files on the plate's USB disk; a long A changes the mode, a long B starts and stops. A profile walks
-the setpoint by time and drives the fan (`M200`, never below the stock curve), the RGB LED (`M150`) and the buzzer
-(`K150`). The plates heat in both modes with the stock's heater and regulator, from the DC jack only (8 V or more);
-the iron adapters do not heat yet. The stock's protections stop the heating: no plate (the thermocouple open, or the
-heater resistance outside 2–7 Ω), the plate tilted over 30°, the module body above 80 °C, the input below 8 V (or a
-dip below 4.5 V); the stock's time limit in constant temperature is left out on purpose, it heats until stopped. To
-the computer the application is the stock USB disk `MHP50_APP` (the same volume in the plate's external flash), where
-the profiles go. It keeps a crash record and writes what the screen shows into a log, and the log of the last run also
-lands on that disk as `RUNLOG.TXT`, written as the run goes, so a computer plugged in afterwards sees what happened.
-Both show up on USB as 1209:0003; `tools/mhp50.py` talks to them (`info`, `flash`, `log`, `fault`, `press`, `ls`,
-`get`, `put` and `format` for the files on the disk, memory and W25Q64 reads). The loader is installed once through
-the stock Miniware DFU disk at 0x08010000; after that the application (0x08012000) is flashed over USB with
-`make flash`, without any button.
+works in one of two modes: a constant temperature set with the buttons (5 °C a press), or a G-code profile picked from
+the files on the plate's USB disk. A profile walks the setpoint by time and drives the fan (`M200`, never below the
+stock curve), the RGB LED (`M150`) and the buzzer (`K150`). The plates heat in both modes with the stock's heater and
+regulator, from the DC jack only (8 V or more); the iron adapters do not heat yet. The stock's protections stop the
+heating: no plate (the thermocouple open, or the heater resistance outside 2–7 Ω), the plate tilted over 30°, the
+module body above 80 °C, the input below 8 V (or a dip below 4.5 V); the stock's time limit in constant temperature is
+left out on purpose, it heats until stopped. To the computer the application is the stock USB disk `MHP50_APP` (the
+same volume in the plate's external flash), where the profiles go. It keeps a crash record and writes what the screen
+shows into a log, and the log of the last run also lands on that disk as `RUNLOG.TXT`, written as the run goes, so a
+computer plugged in afterwards sees what happened. Both show up on USB as 1209:0003; `tools/mhp50.py` talks to them
+(`info`, `flash`, `log`, `fault`, `press`, `ls`, `get`, `put` and `format` for the files on the disk, memory and
+W25Q64 reads). The loader is installed once through the stock Miniware DFU disk at 0x08010000; after that the
+application (0x08012000) is flashed over USB with `make flash`, without any button.
+
+## The screen
+
+The two buttons have nothing written on them, so the screen says what they do: an icon at each edge for a tap and
+another under it for a hold, with a Morse dot or dash beneath each one. Three rules cover every screen - a tap
+moves, a hold on the left opens and goes back, a hold on the right starts and stops.
+
+Home is the list: its first row is heating by hand, the rows under it are the profiles on the disk.
+
+<img src="docs/screens/list_home.png" width="320">
+
+A running profile draws what it planned against what the plate is doing - the dotted curve is the plan, whole from
+the first second, and the solid line is the measurement over it - with the temperature as the one big number and
+what the run is doing at the bottom.
+
+<img src="docs/screens/program_run.png" width="320">
+
+Every screen is in `docs/UI.md`, and the pictures there are drawn by the firmware's own drawing code on a computer
+(`make screens`), so they are what the glass shows, not mock-ups.
 
 ## Build
 
