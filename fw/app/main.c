@@ -1228,6 +1228,14 @@ static unsigned running_row(void)
     return row;
 }
 
+/* The two lines of watts beside the big temperature: what the plate takes this second and what the input allows. */
+static void show_power(struct screen *s)
+{
+    s->power_shown = true;
+    s->power_w = (uint16_t)heater_power_w();
+    s->power_max_w = (uint16_t)heater_power_limit_w();
+}
+
 /* The screen that is open now (docs/UI.md 5), filled for screen.c to paint. */
 static void build_screen(struct screen *s)
 {
@@ -1318,6 +1326,7 @@ static void build_screen(struct screen *s)
     case SCREEN_MANUAL:
         put_str(bar_title, "Manual heating");
         put_module(bar_title_right);
+        show_power(s);
         s->can_start = can_start(prof_ok);
         if (running) {
             s->chart = chart_data();
@@ -1381,6 +1390,7 @@ static void build_screen(struct screen *s)
         put_name(bar_title, run_name, SCREEN_BAR_CHARS);
         put_step_of(bar_title_right, running_row());
         run_message();
+        show_power(s);
         s->chart = chart_data();
         break;
     case SCREEN_END:

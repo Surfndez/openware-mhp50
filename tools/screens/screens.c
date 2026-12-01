@@ -330,6 +330,7 @@ static void manual_ready(void)
         .title = "Manual heating", .title_right = "BS50_1", .title_color = LCD_YELLOW,
         .msg = "Ready to heat", .msg_color = LCD_WHITE,
         .plate_known = true, .plate_dc = 240, .set_dc = MANUAL_SET * 10,
+        .power_shown = true, .power_w = 0, .power_max_w = 90,
     };
 
     screen_draw(&s);
@@ -343,6 +344,7 @@ static void manual_heating(void)
         .title = "Manual heating", .title_right = "BS50_1", .title_color = LCD_YELLOW,
         .msg = "Heating to 100C", .msg_right = "for 1 min", .msg_color = LCD_WHITE,
         .plate_known = true, .set_dc = MANUAL_SET * 10,
+        .power_shown = true, .power_w = 76, .power_max_w = 90,
     };
 
     s.plate_dc = (int16_t)chart_of_manual(60u);
@@ -357,6 +359,7 @@ static void manual_no_plate(void)
         .id = SCREEN_MANUAL,
         .title = "Manual heating", .title_color = LCD_YELLOW,
         .msg = "Put a plate on to start", .msg_color = LCD_WHITE,
+        .power_shown = true, .power_w = 0, .power_max_w = 90,
         .set_dc = MANUAL_SET * 10,
     };
 
@@ -370,6 +373,7 @@ static void manual_iron(void)
         .id = SCREEN_MANUAL,
         .title = "Manual heating", .title_right = "SA115", .title_color = LCD_YELLOW,
         .msg = "This tip cannot heat yet", .msg_color = LCD_WHITE,
+        .power_shown = true, .power_w = 0, .power_max_w = 0,
         .set_dc = 3000,
     };
 
@@ -502,6 +506,7 @@ static void program_run(void)
         .title = "Stock reflow", .title_right = "4/5", .title_color = LCD_YELLOW,
         .msg = "Holding, 42 s", .msg_right = "4 min left", .msg_color = LCD_WHITE,
         .plate_known = true,
+        .power_shown = true, .power_w = 61, .power_max_w = 90,
     };
 
     s.plate_dc = (int16_t)chart_of_program(170u);
@@ -564,6 +569,7 @@ static void program_slow(void)
         .title = "Stock reflow", .title_right = "5/5", .title_color = LCD_YELLOW,
         .msg = "Cooling to 50C", .msg_right = 0, .msg_color = LCD_WHITE,
         .plate_known = true,
+        .power_shown = true, .power_w = 0, .power_max_w = 90,
     };
 
     s.plate_dc = (int16_t)chart_of_program(700u);
@@ -583,6 +589,7 @@ static void manual_long(void)
         .title = "Manual heating", .title_right = "BS50_1", .title_color = LCD_YELLOW,
         .msg = "At temperature", .msg_right = "for 25 min", .msg_color = LCD_GREEN,
         .plate_known = true, .set_dc = MANUAL_RAISED * 10,
+        .power_shown = true, .power_w = 24, .power_max_w = 90,
     };
 
     s.plate_dc = (int16_t)chart_of_manual_long(1500u, 1100u);
@@ -598,6 +605,7 @@ static void start_refused(void)
         .title = "Manual heating", .title_right = "BS50_1", .title_color = LCD_YELLOW,
         .msg = "No plate contact", .msg_color = LCD_RED,
         .plate_known = true, .plate_dc = 240, .set_dc = 1500,
+        .power_shown = true, .power_w = 0, .power_max_w = 90,
     };
 
     screen_draw(&s);

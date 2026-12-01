@@ -401,6 +401,19 @@ uint8_t heater_duty_pct(void)
     return 0;
 }
 
+/* The watts the model is putting into the plate: the heating of the model runs at regulator_output_pct(). */
+uint32_t heater_power_w(void)
+{
+    uint32_t full = VIN_MV * VIN_MV / (10000u * heater_resistance());
+
+    return full * regulator_output_pct() / 100u;
+}
+
+uint32_t heater_power_limit_w(void)
+{
+    return (uint32_t)settings_get(SETTING_DC_POWER_W);
+}
+
 uint16_t heater_rmeas_idle(void)
 {
     return heater_resistance();

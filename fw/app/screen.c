@@ -47,6 +47,16 @@
 #define BIG_ADV             16u
 #define UNIT_Y              16u
 
+/*
+ * The two lines of watts beside the number, in the text font against the right edge of the field: what the plate
+ * takes now in white, what the input allows under it in grey. "100W" is 4 characters; the number is centred in what
+ * is left of the field to the left of them.
+ */
+#define POWER_W             (4u * TEXT_W)
+#define POWER_X             (FIELD_X + FIELD_W - POWER_W)
+#define POWER_Y             16u                             /* the line of the C of the number */
+#define POWER_GAP           2u                              /* between the two lines */
+
 /* The setpoint line of manual heating, and the chart under the number (docs/UI.md 4): curves, then the time axis. */
 #define LINE2_Y             48u
 #define CHART_Y             46u
@@ -484,14 +494,32 @@ static void button_column(unsigned x, uint8_t tap, uint8_t hold)
     }
 }
 
+/* w watts as "45W" in 4 characters, blanks in front so that the W stands at the right edge; "999W" at most. */
+static void put_watts(char out[6], unsigned w)
+{
+    char num[4];
+    unsigned n = (unsigned)(put_int(num, (int)(w > 999u ? 999u : w)) - num);
+    unsigned pad = 3u - n;
+
+    for (unsigned i = 0; i < pad; i++) {
+        out[i] = ' ';
+    }
+    for (unsigned i = 0; i < n; i++) {
+        out[pad + i] = num[i];
+    }
+    out[3] = 'W';
+    out[4] = '\0';
+}
+
 /*
  * The big temperature, centred in the field, and the C after it; h rows of the field from its top are written, which
- * is everything above whatever comes below the number. Dashes when there is nothing to measure (docs/UI.md 5).
+ * is everything above whatever comes below the number. Dashes when there is nothing to measure (docs/UI.md 5). With
+ * the watts shown the number is centred in the field less their column, and the column is written as well.
  */
 static void field_big(const struct screen *s, unsigned h)
 {
     char text[6];
-    unsigned digits, w, x;
+    unsigned digits, w, x, room = s->power_shown ? FIELD_W - POWER_W : FIELD_W;
     uint16_t color = LCD_WHITE;
 
     if (s->plate_known) {
@@ -505,14 +533,24 @@ static void field_big(const struct screen *s, unsigned h)
     }
     text[digits] = '\0';
     w = digits * BIG_ADV + (s->plate_known ? TEXT_W : 0u);  /* the C sits in the width of the number */
-    if (w > FIELD_W) {
-        w = FIELD_W;
+    if (w > room) {
+        w = room;
     }
-    x = FIELD_X + (FIELD_W - w) / 2u;
+    x = FIELD_X + (room - w) / 2u;
     lcd_fill(FIELD_X, BIG_Y, x - FIELD_X, h, LCD_BLACK);
-    lcd_text_at(x, BIG_Y, FIELD_X + FIELD_W - x, h, &font_ter32b, text, color, LCD_BLACK);
+    lcd_text_at(x, BIG_Y, FIELD_X + room - x, h, &font_ter32b, text, color, LCD_BLACK);
     if (s->plate_known) {
         lcd_text_at(x + digits * BIG_ADV, UNIT_Y, TEXT_W, TEXT_H, &font_ter12b, "C", color, LCD_BLACK);
+    }
+    if (s->power_shown) {
+        char now[6], max[6];
+
+        put_watts(now, s->power_w);
+        put_watts(max, s->power_max_w);
+        lcd_fill(POWER_X, BIG_Y, POWER_W, POWER_Y - BIG_Y, LCD_BLACK);
+        lcd_text_at(POWER_X, POWER_Y, POWER_W, TEXT_H + POWER_GAP, &font_ter12b, now, LCD_WHITE, LCD_BLACK);
+        lcd_text_at(POWER_X, POWER_Y + TEXT_H + POWER_GAP, POWER_W, BIG_Y + h - (POWER_Y + TEXT_H + POWER_GAP),
+                    &font_ter12b, max, LCD_GREY, LCD_BLACK);
     }
 }
 

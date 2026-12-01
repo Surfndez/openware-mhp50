@@ -97,4 +97,10 @@ uint16_t heater_resistance(void);
 /* The PWM duty a burst runs at now, percent. */
 uint8_t heater_duty_pct(void);
 
+/* The watts the plate takes this second: V^2 / R times the duty during a burst, 0 when no burst is on or R is unknown. */
+uint32_t heater_power_w(void);
+
+/* The watts the input allows the plate: the DC setting, the power of the PD contract on USB-C, 0 without a contract. */
+uint32_t heater_power_limit_w(void);
+
 #endif

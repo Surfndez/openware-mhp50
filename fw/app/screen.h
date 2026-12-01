@@ -93,6 +93,11 @@ struct screen {
     bool plate_known;           /* false: dashes, because there is nothing to measure (no plate, a soldering iron) */
     int16_t plate_dc;           /* the plate now, 0.1 C */
 
+    /* The watts beside it (SCREEN_MANUAL, SCREEN_RUN): what the plate takes now and what the input allows. */
+    bool power_shown;           /* the two lines are drawn and the number stands in the rest of the field */
+    uint16_t power_w;           /* the plate takes now, W; "45W" */
+    uint16_t power_max_w;       /* the input allows, W, 0 on USB-C without a contract; "90W" */
+
     /* Under it: the chart when there is one, else the setpoint line of manual heating, "set to 100C". */
     const struct screen_chart *chart;   /* NULL: no run to draw */
     int16_t set_dc;                     /* where manual heating is told to go, 0.1 C */

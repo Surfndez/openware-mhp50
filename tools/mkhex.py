@@ -11,7 +11,11 @@ section boundaries (an 8-byte record at 0x08010110, the end of the vector
 table, is followed by rows starting at 0x08010118); left as it was, the first
 probe image would have lost 1711 bytes.
 
-Usage: mkhex.py OUTPUT.hex INPUT.hex
+Several inputs are merged into one file, in the order they are given: that is
+how the loader and the application become the one hex the stock DFU disk takes
+in a single pass (make full).
+
+Usage: mkhex.py OUTPUT.hex INPUT.hex [INPUT.hex ...]
 """
 
 import sys
@@ -46,7 +50,12 @@ def parse(path):
 
 
 def main():
-    memory, entry = parse(sys.argv[2])
+    memory, entry = {}, None
+    for path in sys.argv[2:]:
+        part, part_entry = parse(path)
+        memory.update(part)
+        if entry is None:                               # the first image's entry, the loader's when both are given
+            entry = part_entry
     out = []
     upper = None
     address = min(memory)

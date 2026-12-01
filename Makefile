@@ -76,7 +76,7 @@ FORCE:
 
 .DEFAULT_GOAL := help
 
-.PHONY: help loader app fonts screens emulator pdtest miniware install stock bench-env flash info log log-follow btlog fault press dump clean FORCE
+.PHONY: help loader app full fonts screens emulator pdtest miniware install stock bench-env flash info log log-follow btlog fault press dump clean FORCE
 
 help:
 	@echo "make loader     build $(LOADER_HEX): the loader (flash 0x08010000-0x08011FFF), in the form of the stock Miniware hex"
@@ -85,6 +85,7 @@ help:
 	@echo "make fonts      regenerate fw/app/fonts.c and fonts.h from vendor/fonts/"
 	@echo "make screens    draw the screens with the firmware's own drawing code into $(BUILD)/screens/*.png"
 	@echo "make emulator   build docs/emulator/index.html: the firmware in WebAssembly inside a drawing of the plate, one file for a browser"
+	@echo "make full       build $(BUILD)/mhp50_full.hex: the loader and the application in one hex for the stock DFU disk"
 	@echo "make pdtest     build and run the host test of the USB PD message layer (fw/app/pd_msg.c)"
 	@echo "make miniware   download the stock Miniware firmware into vendor/miniware/ (make stock fetches the V3.02 zip itself)"
 	@echo "make clean      remove build output"
@@ -105,6 +106,14 @@ loader: $(LOADER_HEX)
 
 app: $(APP_HEX)
 	@$(SIZE) $(APP_DIR)/mhp50_app.elf
+
+# The loader and the application in one file: the stock DFU disk writes only the pages a hex carries, and both
+# images are inside the window it accepts (0x08010000-0x08071FFF, docs/mhp50.md 1.7), so one copy onto MHP50_DFU
+# puts the whole firmware on a plate that still has the stock one.
+full: $(BUILD)/mhp50_full.hex
+
+$(BUILD)/mhp50_full.hex: $(LOADER_DIR)/objcopy.hex $(APP_DIR)/objcopy.hex tools/mkhex.py
+	python3 tools/mkhex.py $@ $(LOADER_DIR)/objcopy.hex $(APP_DIR)/objcopy.hex
 
 # The screen fonts: generated C, committed, so the build needs no font tools.
 fonts:

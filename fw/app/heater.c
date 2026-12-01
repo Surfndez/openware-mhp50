@@ -172,6 +172,28 @@ static uint32_t power_limit_w(void)
     return set != 0 && set < w ? set : w;
 }
 
+uint32_t heater_power_limit_w(void)
+{
+    return power_limit_w();
+}
+
+/*
+ * What the plate takes this second: the full power of the input across the plate, V^2 / R, times the duty of the
+ * burst. 0 while no burst is on (the resistance measurement between bursts takes next to nothing) and while the
+ * resistance is not known. V is at most 26 V here, so V^2 in mV^2 is 676e6 and fits.
+ */
+uint32_t heater_power_w(void)
+{
+    uint32_t vin_mv, p_full;
+
+    if (phase != HEATER_BURST || duty_pct == 0 || resistance == 0) {
+        return 0;
+    }
+    vin_mv = heater_vin_mv();
+    p_full = vin_mv * vin_mv / (10000u * (uint32_t)resistance);     /* mV^2 is W: V in mV, R in 0.01 ohm */
+    return p_full * duty_pct / 100u;
+}
+
 /*
  * heater_calc_duty_limit for a plate, with the input at vref_mv:
  *   I_lim = P_lim * 100000 / Vref                  0.01 A
