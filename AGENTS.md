@@ -72,8 +72,8 @@
   только в момент старта и отвечают красной строкой — «No plate contact» (R в покое
   вне 2,00–10,00 Ом) и «Tilt sensor is dead». Защиты стока останавливают нагрев и дают свой экран: «Lost the plate»
   (термопара PC5 > 4000 дважды или R вне 2,00–7,00 Ом три проверки подряд), «Tipped over» (наклон больше 30° три
-  раза), «Too hot inside» (NTC модуля > 80,0 °C дважды), «Power dropped» (VIN < 8000 мВ дважды или < 4500 мВ один
-  раз), «Tilt sensor went quiet», «The plate was removed» и «The plate was changed». TIME OVER стока нет — выбор
+  раза), «Too hot inside» (NTC модуля > 80,0 °C дважды), «Power dropped» (VIN < 8000 мВ дважды, < 4500 мВ один
+  раз или вход четыре проверки подряд не годится для нагрева — например, потерян PD-контракт), «Tilt sensor went quiet», «The plate was removed» и «The plate was changed». TIME OVER стока нет — выбор
   владельца, постоянная температура греет, пока её не остановят (`docs/SPEC.md` §1).
   Отладочная сборка `make BTLOG=1 app` (и `make BTLOG=1 flash`) линкует библиотеку WCH и широковещательно шлёт тот
   же лог в рекламных пакетах Bluetooth, ничего больше: ни соединения, ни своего таймера (`ble_log.c`, сборка в
@@ -124,7 +124,8 @@
   `make flash`, `make info`, `make log`, `make log-follow`, `make btlog`, `make fault`,
   `make press BUTTON=a|b [LONG=1]`, `make dump`, `make stock`
 - Долгое B по USB (`make press BUTTON=b LONG=1`, `tools/mhp50.py press b --long`) запускает нагрев, когда плитка
-  питается от гнезда DC на 8 В и выше; греть плитку — только по слову владельца на этот шаг
+  питается от гнезда DC на 8 В и выше или от PD-зарядки, с которой согласован контракт не ниже 8 В; греть плитку —
+  только по слову владельца на этот шаг
 - `local.mk` — настройки этой копии, в git не входит: `BENCH_HOST = user@host` (машина, в которую воткнута плитка;
   адрес стенда владельца — в Netmap) и `CROSS = /opt/homebrew/bin/arm-none-eabi-`; без него цели запускают инструменты
   на этом компьютере. В новом рабочем дереве скопировать `local.mk` из основного

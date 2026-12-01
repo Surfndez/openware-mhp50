@@ -10,7 +10,8 @@ enum regulator_fault {
     REGULATOR_NO_PLATE,                     /* NO PLATE!: PC5 above 4000 twice, or R outside 2.00-7.00 ohm three times */
     REGULATOR_OVER_TURN,                    /* OVER TURN!: tilted beyond 30 degrees three times */
     REGULATOR_BODY_HOT,                     /* BODY HIGHT!: the module NTC above 80.0 C twice */
-    REGULATOR_LOW_VOLTAGE,                  /* LOW VOLT!: VIN below 8000 mV twice, or below 4500 mV once */
+    REGULATOR_LOW_VOLTAGE,                  /* LOW VOLT!: VIN below 8000 mV twice, below 4500 mV once, or the
+                                               input unable to heat four checks running (a lost PD contract) */
     REGULATOR_NO_TILT,                      /* the accelerometer does not answer: no tilt check, no heating */
 };
 

@@ -15,7 +15,8 @@
  * The library is the WCH one of vendor/wch/ble/ (wchble.lib V1.4, built by Keil), started the way the WCH
  * examples do it (EVT/EXAM/BLE: Broadcaster, HAL/MCU.c), with these differences:
  *   - the time the library counts comes from its own counter off the 32 MHz crystal (TMOS_TimerInit(NULL)), so
- *     neither the RTC nor the 32 kHz oscillators nor a timer of the board are taken from the firmware;
+ *     neither the 32 kHz oscillators nor a timer of the board are taken from the firmware; the library does take
+ *     the RTC, which this firmware does not use;
  *   - no bonding storage (SNVAddr 0), so no flash callbacks of ours for the library to write it through;
  *   - no sleep, no LED and key tasks, no temperature callback (ADC1 belongs to adc.c);
  *   - an error leaves the radio off and goes into the log instead of hanging in while (1).

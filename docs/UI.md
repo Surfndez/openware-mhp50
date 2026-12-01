@@ -328,7 +328,7 @@ desired temperature». Руками на плитке это не проверя
 | `Lost the plate` | `Check it is seated` | сопротивление вне окна три проверки или обрыв термопары | `fw/app/regulator.h:10` |
 | `Tipped over` | `Put it flat and try again` | наклон больше 30° три проверки | `fw/app/regulator.h:11` |
 | `Too hot inside` | `Let it cool down` | корпус модуля выше 80 °C | `fw/app/regulator.h:12` |
-| `Power dropped` | `Check the power supply` | напряжение входа просело | `fw/app/regulator.h:13` |
+| `Power dropped` | `Check the power supply` | напряжение входа просело или вход перестал годиться для нагрева (потерян PD-контракт) | `fw/app/regulator.h:13` |
 | `Tilt sensor went quiet` | `Ran 2 min` | акселерометр умолк | `fw/app/regulator.h:14` |
 | `The plate was removed` | `Ran 2 min` | модуль вынули на ходу | `fault_run()` в `fw/app/main.c` |
 | `The plate was changed` | `Ran 2 min` | модуль сменили на ходу | `fault_run()` в `fw/app/main.c` |

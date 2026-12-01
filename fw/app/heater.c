@@ -153,15 +153,6 @@ uint32_t heater_vin_mv(void)
 }
 
 /*
- * heater_calc_duty_limit for a plate from DC, with the input at vref_mv:
- *   I_lim = P_lim * 100000 / Vref                  0.01 A
- *   I1 = I_lim * 1.0418 + 13.4                     plate_current_from_power, truncated
- *   duty = I1 * 100 / (Vref * 10 / R)              percent, at most 96
- * and 20 % while no resistance is known. 1.0418 and 13.4 are the stock's floats; the integer form gives the same I1
- * for every I_lim up to 7310, that is for any Vref from 1232 mV on. A division by zero gives 0, as UDIV does in the
- * stock.
- */
-/*
  * The watts the input allows: the setting on the DC jack; on USB-C the power of the PD contract, which the PD
  * setting caps when it is not 0. Nothing at all on USB-C without a contract - the port gives 5 V at half an amp
  * there, and taking the DC setting for it would let a plate pull the power of a jack that is not plugged in.
@@ -181,6 +172,15 @@ static uint32_t power_limit_w(void)
     return set != 0 && set < w ? set : w;
 }
 
+/*
+ * heater_calc_duty_limit for a plate, with the input at vref_mv:
+ *   I_lim = P_lim * 100000 / Vref                  0.01 A
+ *   I1 = I_lim * 1.0418 + 13.4                     plate_current_from_power, truncated
+ *   duty = I1 * 100 / (Vref * 10 / R)              percent, at most 96
+ * and 20 % while no resistance is known. 1.0418 and 13.4 are the stock's floats; the integer form gives the same I1
+ * for every I_lim up to 7310, that is for any Vref from 1232 mV on. A division by zero gives 0, as UDIV does in the
+ * stock.
+ */
 static void set_duty_limit(uint32_t vref_mv)
 {
     uint32_t p_lim = power_limit_w();
