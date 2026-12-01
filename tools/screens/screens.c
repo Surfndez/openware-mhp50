@@ -696,7 +696,7 @@ static void presets_list(void)
         .id = SCREEN_PRESETS,
         .title = "Presets", .title_color = LCD_YELLOW,
         .msg = "", .msg_color = LCD_WHITE,
-        .rows = pick_rows, .n_rows = 4, .view = 0, .sel = 2,
+        .rows = pick_rows, .n_rows = PICK_ROWS - 2u, .view = 0, .sel = 2,
     };
 
     screen_draw(&s);
@@ -709,7 +709,7 @@ static void presets_edit(void)
         .id = SCREEN_PRESETS, .editing = true,
         .title = "Presets", .title_color = LCD_YELLOW,
         .msg = "Right keeps, left undoes", .msg_color = LCD_WHITE,
-        .rows = pick_rows, .n_rows = 4, .view = 0, .sel = 2,
+        .rows = pick_rows, .n_rows = PICK_ROWS - 2u, .view = 0, .sel = 2,
     };
 
     screen_draw(&s);

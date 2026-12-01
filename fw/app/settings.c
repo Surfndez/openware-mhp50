@@ -169,11 +169,6 @@ char *settings_value(uint8_t s, char *out)
         out = put_uint(out, a % 10u);
         return put_str(out, " C");
     }
-    case SETTING_PRESET_1:
-    case SETTING_PRESET_2:
-    case SETTING_PRESET_3:
-    case SETTING_PRESET_4:
-        return put_str(put_uint(out, (unsigned)(v + 5) / 10u), " C");
     default:
         return put_uint(out, (unsigned)v);
     }

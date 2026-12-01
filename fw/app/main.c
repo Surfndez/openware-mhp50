@@ -780,7 +780,7 @@ static void preset_change(int dir)
 {
     uint8_t s = (uint8_t)(SETTING_PRESET_1 + presets_sel);
 
-    settings_set(s, (int16_t)(settings_get(s) + dir * HOLD_STEP_DC));
+    settings_set(s, (int16_t)(settings_get(s) + dir * settings_step(s)));
 }
 
 /* Opening the selected row of the list: the steps of a program (the left hold), or what the two other rows are for
@@ -893,7 +893,8 @@ static void press(uint8_t event)
                 go(SCREEN_PRESETS);
             } else {
                 hold_dc = settings_get((uint8_t)(SETTING_PRESET_1 + pick_sel));
-                clamp_hold();                           /* the preset may be more than the module takes */
+                clamp_hold();                           /* a preset stops at the limit of a plate already; this is
+                                                           here in case the two limits ever part */
                 start_run();
             }
             break;
@@ -1292,8 +1293,8 @@ static void build_screen(struct screen *s)
             put_str(bar_msg, "Right opens them to edit");
         } else if (pick_sel == PICK_HAND_ROW) {
             put_str(bar_msg, "Right sets it with buttons");
-        } else if (notice[0] != '\0') {
-            put_str(bar_msg, notice);
+        } else if (notice[0] != '\0' || last_fault[0] != '\0') {
+            put_str(bar_msg, notice[0] != '\0' ? notice : last_fault);
             s->msg_color = LCD_RED;
         } else if (block != 0) {
             put_str(bar_msg, block);
