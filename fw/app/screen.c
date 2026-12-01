@@ -343,9 +343,12 @@ static void labels(const struct screen *s, uint8_t out[4])
         } else {
             out[0] = ICON_UP;
             out[1] = ICON_BACK;
-            out[2] = ICON_EDIT;
+            out[2] = s->action ? ICON_START : ICON_EDIT;
             out[3] = ICON_DOWN;
         }
+        break;
+    case SCREEN_DISK:
+        out[1] = ICON_BACK;
         break;
     case SCREEN_MANUAL:
         out[0] = ICON_COLDER;
@@ -530,6 +533,8 @@ void screen_draw(const struct screen *s)
     lcd_fill(SEP_R, ZONE_Y, SEP_W, ZONE_H, LCD_GREY);
     if (s->id == SCREEN_LIST || s->id == SCREEN_STEPS || s->id == SCREEN_SETTINGS) {
         field_rows(s);
+    } else if (s->id == SCREEN_DISK) {
+        lcd_fill(FIELD_X, ZONE_Y, FIELD_W, ZONE_H, LCD_BLACK);     /* only the two bars: nothing in the field */
     } else if (s->chart != 0) {
         field_big(s, CHART_Y - BIG_Y);
         field_chart(s->chart);

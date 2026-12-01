@@ -28,8 +28,12 @@ uint32_t msc_blocks_written(void);
  */
 void msc_medium_changed(void);
 
-/* Whether the host may write the volume at all. A run owns it: WRITE(10) is then refused as WRITE PROTECTED
- * (sense 07h, ASC 27h 00h), because the run writes its log into clusters the host does not know are taken. */
-void msc_allow_writes(bool allow);
+/*
+ * The disk mode: whether the host has a medium at all. Off at every start and never stored; main.c turns it on from
+ * the settings screen and off on the way out. While it is off every command but INQUIRY and REQUEST SENSE says
+ * MEDIUM NOT PRESENT. Every switch raises the unit attention of msc_medium_changed(), so the next entry into the
+ * mode starts with one and the host reads the volume afresh.
+ */
+void msc_present(bool on);
 
 #endif

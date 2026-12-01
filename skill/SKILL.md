@@ -66,10 +66,13 @@ mhp50.py get RUNLOG.TXT -o run.txt # take a file off the plate
 mhp50.py put reflow.gcode          # put a file on it (--as NAME to rename)
 ```
 
-The volume belongs to the plate while it heats: an upload or a format during a run is refused, and the log of the run
-says so. A computer that mounts the volume as a disk at the same time is the one case that corrupts it - the
-firmware tells the host to re-read the FAT after every write, but a host that keeps the volume mounted across a run
-can still write its stale copy back. A format puts the volume right again.
+The volume has one owner at a time, and by default it is the plate: a computer plugged in sees the plate, but no
+medium at all, the way an empty card reader answers. The owner of the plate hands the volume to a computer by
+entering the disk mode on the plate itself (the last row of the settings, held), and takes it back by leaving the
+mode, at which point the plate reads the volume again and the files the computer copied appear in the list. From
+here the mode is reachable too, by pressing the buttons over USB (`press`), which is worth doing only on a machine
+where the volume can then be mounted; `put` needs no mode and is the usual way. An upload or a format over this
+protocol is refused while the plate is in the mode or while it heats, and the log says so.
 
 `mhp50.py format --delete-all-files` rewrites the volume into the stock layout. It destroys every file on the plate,
 which is why the flag is spelled out; take what matters off with `get` first. Use it when the free space is in

@@ -22,6 +22,7 @@ enum screen_id {
     SCREEN_RUN,                 /* a program running: the temperature of the plate and the chart */
     SCREEN_END,                 /* a run that finished or was stopped: the title says which */
     SCREEN_SETTINGS,            /* the settings, a row each, "name: value"; one of them may be open for editing */
+    SCREEN_DISK,                /* the disk mode: the computer has the volume, the field is empty, one press leaves */
 };
 
 #define SCREEN_CHART_COLS   128u /* one sample a pixel column of the chart (docs/UI.md 4) */
@@ -73,6 +74,8 @@ struct screen {
     bool running;               /* the plate is heating: no way back out of a run, and stop instead of start */
     bool can_start;             /* start is offered; it goes away when the application knows a start cannot work */
     bool editing;               /* SCREEN_SETTINGS: the selected value is open, and the two taps change it */
+    bool action;                /* SCREEN_SETTINGS: the selected row does something instead of holding a value, so the
+                                   hold starts it */
 
     /* The title bar: the name of the screen, and the module's name or "step 4 of 5" against the right edge. */
     const char *title;

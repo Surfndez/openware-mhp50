@@ -119,17 +119,18 @@ struct info {
 /*
  * Uploading a file onto the plate's USB disk, application only: BEGIN with its name, DATA until it is all in the
  * plate's RAM, END with its length, which writes it through FatFs and has the application read the disk again.
- * BEGIN and END are refused while a run is going, so that nothing writes the volume's FAT and directory while the
- * plate heats; DATA only fills the plate's RAM, and without a BEGIN of its own it is refused too. BEGIN drops an
- * upload left unfinished.
+ * BEGIN and END are refused while a run is going or while the plate is in its disk mode, so that nothing writes
+ * the volume's FAT and directory while the plate heats or while the host owns the volume; DATA only fills the
+ * plate's RAM, and without a BEGIN of its own it is refused too. BEGIN drops an upload left unfinished.
  */
 #define REQ_PUT_BEGIN       0x0Bu   /* OUT 0x40, 1..PUT_MAX_NAME bytes: the name of the file in the root directory */
 #define REQ_PUT_DATA        0x0Cu   /* OUT 0x40, up to 64 bytes at the file offset (wIndex << 16) | wValue */
 #define REQ_PUT_END         0x0Du   /* OUT 0x40, no data: the file is (wIndex << 16) | wValue bytes long */
 
 /*
- * Rewrite the plate's USB disk into the empty stock volume, losing every file on it. Refused while a run is going,
- * like the PUT requests; the plate answers before it starts, and the work takes it about three seconds.
+ * Rewrite the plate's USB disk into the empty stock volume, losing every file on it. Refused while a run is going
+ * and in the disk mode, like the PUT requests; the plate answers before it starts, and the work takes it about
+ * three seconds.
  */
 #define REQ_FORMAT          0x0Eu   /* OUT 0x40, no data, application only, wValue and wIndex 0 */
 

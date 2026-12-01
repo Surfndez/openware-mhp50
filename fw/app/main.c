@@ -34,10 +34,12 @@
  * a button press, a file uploaded onto the disk, reset, clearing the fault record. Whatever faults ends in fault.c,
  * which resets into the loader.
  *
- * Over the same USB the host sees the stock disk (msc.c) and writes profile files onto it; the firmware reads it
- * (disk.c), listing the G-code files at the start and again once the host has stopped writing for a second, and
- * writes it only with the heater off: the room for the run's log, and a file uploaded over USB, which is refused
- * while a run is going. USB runs in its interrupt; what needs SPI1 (the W25Q64 reads and writes) waits for the main
+ * The volume has one owner at a time. By default it is the plate: the host sees no medium (msc.c), and the firmware
+ * reads the volume (disk.c), listing the G-code files at the start and again once something has written to it, and
+ * writes it with the heater off - the room for the run's log, and a file uploaded over USB. The owner hands the
+ * volume to the host by entering the disk mode from the settings; while the mode is on the plate does not touch the
+ * volume and an upload or a format over USB is refused, as it is while a run goes, and leaving the mode reads the
+ * volume again. USB runs in its interrupt; what needs SPI1 (the W25Q64 reads and writes) waits for the main
  * loop and board_idle().
  *
  * Nothing here touches PC0-PC2.
@@ -109,7 +111,8 @@ static bool app_in_request(const struct usb_setup *s, uint8_t *reply, uint16_t *
     return true;
 }
 
-/* Set by a request to write the disk that was refused because a run is going; the main loop says so in the log. */
+/* Set by a request to write the disk that was refused because a run is going or the computer has the volume (the disk
+ * mode); the main loop says so in the log. */
 static volatile bool write_refused;
 
 /* Set by REQ_FORMAT; the main loop does the writing, where nothing heats. */
@@ -117,6 +120,15 @@ static volatile bool format_wanted;
 
 /* Whether a run is going, for the request handler below: state is set further down this file. */
 static bool run_going(void);
+
+/* Whether the disk mode is open: the computer owns the volume, so the plate writes none of it. */
+static bool disk_mode(void);
+
+/* The host's writes of the volume, as the plate does them for it, wait for neither of the two. */
+static bool volume_busy(void)
+{
+    return run_going() || disk_mode();
+}
 
 static bool app_out_request(const struct usb_setup *s, const uint8_t *data, uint16_t len)
 {
@@ -129,7 +141,7 @@ static bool app_out_request(const struct usb_setup *s, const uint8_t *data, uint
         return true;
     /* An upload only stages bytes here; disk_put_work() writes the file from the main loop, with nothing heating. */
     case REQ_PUT_BEGIN:
-        if (run_going()) {
+        if (volume_busy()) {
             write_refused = true;
             return false;
         }
@@ -137,7 +149,7 @@ static bool app_out_request(const struct usb_setup *s, const uint8_t *data, uint
     case REQ_PUT_DATA:
         return disk_put_data(usb_setup_addr(s), data, len);
     case REQ_PUT_END:
-        if (run_going()) {
+        if (volume_busy()) {
             write_refused = true;
             return false;
         }
@@ -146,7 +158,7 @@ static bool app_out_request(const struct usb_setup *s, const uint8_t *data, uint
         if (len != 0 || s->wValue != 0 || s->wIndex != 0) {
             return false;
         }
-        if (run_going()) {
+        if (volume_busy()) {
             write_refused = true;
             return false;
         }
@@ -256,7 +268,7 @@ static struct {
 
 static enum ui_mode mode = UI_HOLD;         /* of the run going, or of the one a start would begin */
 static volatile enum ui_state state = UI_IDLE;      /* run_going() reads it in the USB interrupt */
-static enum screen_id screen_now = SCREEN_LIST;
+static volatile enum screen_id screen_now = SCREEN_LIST;    /* disk_mode() reads it in the USB interrupt */
 static int16_t hold_dc = HOLD_START_DC;
 
 /* The list of docs/UI.md 5: row 0 is manual heating, the files of the disk follow and the settings come last, so
@@ -294,8 +306,11 @@ static uint16_t end_color = LCD_RED;
 /* The rows of the two lists, and the text of the step rows: a row for every G-code line that carries a step. */
 static struct screen_row list_rows[LIST_ROWS];
 static struct screen_row step_rows[PROFILE_MAX_STEPS];
-static struct screen_row settings_rows[SETTING_COUNT];
-static char settings_text[SETTING_COUNT][SCREEN_ROW_CHARS + 1u];
+/* The settings screen: a row for each setting, and after them the entry of the disk mode, which has no value. */
+#define SETTINGS_ROWS       (SETTING_COUNT + 1u)
+#define DISK_ROW            SETTING_COUNT
+static struct screen_row settings_rows[SETTINGS_ROWS];
+static char settings_text[SETTINGS_ROWS][SCREEN_ROW_CHARS + 1u];
 static char step_text[PROFILE_MAX_STEPS][ROW_LEN];
 static uint8_t row_of_step[PROFILE_MAX_STEPS];
 static uint8_t n_step_rows;
@@ -344,6 +359,11 @@ static bool profile_running(void)
 static bool run_going(void)
 {
     return state == UI_RUNNING;
+}
+
+static bool disk_mode(void)
+{
+    return screen_now == SCREEN_DISK;
 }
 
 /* How many rows the list has: manual heating, the files of the disk, then the settings (docs/UI.md 5). */
@@ -711,6 +731,14 @@ static void settings_row(uint8_t i)
     settings_rows[i].bad = false;
 }
 
+/* The entry of the disk mode, the row after the settings. */
+static void settings_disk_row(void)
+{
+    put_str(settings_text[DISK_ROW], "USB disk");
+    settings_rows[DISK_ROW].text = settings_text[DISK_ROW];
+    settings_rows[DISK_ROW].bad = false;
+}
+
 /* A tap of the editing: the value a step down or up, applied at once by settings_set(). */
 static void settings_change(int dir)
 {
@@ -727,6 +755,7 @@ static void open_row(void)
         for (uint8_t i = 0; i < SETTING_COUNT; i++) {
             settings_row(i);
         }
+        settings_disk_row();
         go(SCREEN_SETTINGS);
     } else if (profile_ready()) {
         go(SCREEN_STEPS);
@@ -758,14 +787,14 @@ static void press(uint8_t event)
             if (settings_editing) {
                 settings_change(-1);
             } else {
-                move_sel(&settings_sel, &settings_view, SETTING_COUNT, -1);
+                move_sel(&settings_sel, &settings_view, SETTINGS_ROWS, -1);
             }
             break;
         case BUTTON_B_SHORT:
             if (settings_editing) {
                 settings_change(1);
             } else {
-                move_sel(&settings_sel, &settings_view, SETTING_COUNT, 1);
+                move_sel(&settings_sel, &settings_view, SETTINGS_ROWS, 1);
             }
             break;
         case BUTTON_A_LONG:                             /* editing: save and back to the list; else back to the list */
@@ -775,16 +804,32 @@ static void press(uint8_t event)
             }
             go(SCREEN_LIST);
             break;
-        case BUTTON_B_LONG:                             /* editing: save and stay; else open the value */
+        case BUTTON_B_LONG:                             /* editing: save and stay; else open the value or the disk */
             if (settings_editing) {
                 settings_editing = false;
                 settings_save();
+            } else if (settings_sel == DISK_ROW) {
+                /*
+                 * No check that nothing is heating: a run owns its screen, and none of the three a run can be
+                 * on leads here - the hold does nothing on SCREEN_MANUAL and SCREEN_RUN, and takes SCREEN_STEPS
+                 * back to the run (below). So the settings cannot be open while anything heats.
+                 */
+                msc_present(true);
+                go(SCREEN_DISK);
             } else {
                 settings_editing = true;
             }
             break;
         default:
             break;
+        }
+        break;
+    case SCREEN_DISK:
+        /* the volume goes back to the plate; the host may have changed it */
+        if (event == BUTTON_A_LONG) {
+            msc_present(false);
+            disk_scan();
+            go(SCREEN_SETTINGS);
         }
         break;
     case SCREEN_MANUAL:
@@ -1125,7 +1170,8 @@ static void build_screen(struct screen *s)
         } else if (block != 0) {
             put_str(bar_msg, block);
         } else if (disk_count() == 0) {
-            put_str(bar_msg, "Copy a .gcode file by USB");    /* the list is never empty, but the disk may be */
+            /* The list is never empty, but the disk may be; with the disk mode off there is nothing to copy over. */
+            put_str(bar_msg, "USB disk is in settings");
         } else {
             put_str(put_whole_c(put_str(bar_msg, "Heats to "), hold_dc), ", set by hand");
         }
@@ -1159,14 +1205,19 @@ static void build_screen(struct screen *s)
     case SCREEN_SETTINGS:
         put_str(bar_title, "Settings");
         s->rows = settings_rows;
-        s->n_rows = SETTING_COUNT;
-        settings_view = page_of(settings_view, settings_sel, SETTING_COUNT);
+        s->n_rows = SETTINGS_ROWS;
+        settings_view = page_of(settings_view, settings_sel, SETTINGS_ROWS);
         s->view = settings_view;
         s->sel = (int8_t)settings_sel;
         s->editing = settings_editing;
+        s->action = settings_sel == DISK_ROW;
         if (settings_editing) {
             put_str(bar_msg, "Short presses change it");
         }
+        break;
+    case SCREEN_DISK:
+        put_str(bar_title, "USB disk");
+        put_str(bar_msg, "The computer has the disk");
         break;
     case SCREEN_STEPS:
         s->rows = step_rows;
@@ -1247,7 +1298,7 @@ static void log_screen(const struct screen *s)
 {
     static const char *const name[] = {
         [SCREEN_LIST] = "list", [SCREEN_MANUAL] = "manual", [SCREEN_STEPS] = "steps",
-        [SCREEN_RUN] = "run", [SCREEN_END] = "end", [SCREEN_SETTINGS] = "settings",
+        [SCREEN_RUN] = "run", [SCREEN_END] = "end", [SCREEN_SETTINGS] = "settings", [SCREEN_DISK] = "disk",
     };
     char line[sizeof logged];
     char *p = put_str(put_str(line, "scr "), name[s->id]);
@@ -1268,6 +1319,9 @@ static void log_screen(const struct screen *s)
             p = put_str(p, (int)i == s->sel ? " >" : " ");
             p = put_name(p, s->rows[i].text, SCREEN_ROW_CHARS);
         }
+    } else if (s->id == SCREEN_DISK) {
+        /* Its field is empty: a temperature here would be a number the glass does not show, and a line a second
+         * while the plate cools, which would push everything else out of the 1 KB log. */
     } else if (s->plate_known) {
         p = put_whole_c(put_str(p, " | "), s->plate_dc);
     } else {
@@ -1372,26 +1426,23 @@ int main(void)
             last_write_ms = ticks_ms;
             rescan = true;
         }
-        /* The host may write the volume only out of a run: for the length of one the plate owns it, and the one
-         * place that is sure never to leave that the wrong way round is here, every pass. */
-        msc_allow_writes(state != UI_RUNNING);
         if (write_refused) {
             write_refused = false;
-            log_printf("disk: write refused, a run is going\n");
+            log_printf("disk: write refused, a run is going or the computer has the disk\n");
         }
-        /* The volume's FAT and directory change here, where nothing heats. */
-        if (state != UI_RUNNING && disk_put_work()) {
+        /* The volume's FAT and directory change here, where nothing heats and the computer does not have the disk. */
+        if (!volume_busy() && disk_put_work()) {
             last_write_ms = ticks_ms;
             rescan = true;
         }
-        if (state != UI_RUNNING && format_wanted) {
+        if (!volume_busy() && format_wanted) {
             format_wanted = false;
             if (disk_format()) {
                 last_write_ms = ticks_ms;
                 rescan = true;
             }
         }
-        if (rescan && ticks_ms - last_write_ms >= DISK_SETTLE_MS) {
+        if (rescan && !disk_mode() && ticks_ms - last_write_ms >= DISK_SETTLE_MS) {
             rescan = false;
             disk_scan();
             /* The list moved under the selection: read the file of the row again, and keep the row inside the list. */

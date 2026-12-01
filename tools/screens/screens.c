@@ -278,10 +278,13 @@ static const struct screen_row list_rows[] = {
 /* The home list of a disk with no program on it. */
 static const struct screen_row list_rows_empty[] = { { "Manual heating", false }, { "Settings", false } };
 
-/* The settings screen with the defaults of fw/app/settings.c: the text is the "name: value" main.c builds. */
+/*
+ * The settings screen as main.c builds it: the five values with the defaults of fw/app/settings.c, each row the
+ * "name: value" main.c writes, then the row that enters the disk mode, which has no value.
+ */
 static const struct screen_row settings_rows[] = {
     { "Backlight: 7", false }, { "Beep: on", false }, { "DC power: 90 W", false },
-    { "PD power: 0 W", false }, { "Tip offset: 0.0 C", false }, { "USB disk: on", false },
+    { "PD power: 0 W", false }, { "Tip offset: 0.0 C", false }, { "USB disk", false },
 };
 
 #define SETTINGS_ROWS   (sizeof settings_rows / sizeof settings_rows[0])
@@ -396,7 +399,7 @@ static void list_empty(void)
     struct screen s = {
         .id = SCREEN_LIST, .can_start = true,
         .title = "Manual heating", .title_color = LCD_YELLOW,
-        .msg = "Copy a .gcode file by USB", .msg_color = LCD_WHITE,
+        .msg = "USB disk is in settings", .msg_color = LCD_WHITE,
         .rows = list_rows_empty, .n_rows = 2, .view = 0, .sel = 0,
     };
 
@@ -437,6 +440,33 @@ static void settings_edit(void)
         .title = "Settings", .title_color = LCD_YELLOW,
         .msg = "Short presses change it", .msg_color = LCD_WHITE,
         .rows = settings_rows, .n_rows = SETTINGS_ROWS, .view = 0, .sel = 1,
+    };
+
+    screen_draw(&s);
+}
+
+/* "Настройки: выбран «USB disk»": the last row, which starts the disk mode, so the hold of the right button is start. */
+static void settings_disk_row(void)
+{
+    struct screen s = {
+        .id = SCREEN_SETTINGS, .action = true,
+        .title = "Settings", .title_color = LCD_YELLOW,
+        .msg = "", .msg_color = LCD_WHITE,
+        .rows = settings_rows, .n_rows = SETTINGS_ROWS, .view = SETTINGS_ROWS - SCREEN_ROWS_SEEN,
+        .sel = SETTINGS_ROWS - 1,
+    };
+
+    screen_draw(&s);
+}
+
+/* "Режим диска": only the two bars, and the way back on the hold of the left button. */
+static void disk(void)
+{
+    struct screen s = {
+        .id = SCREEN_DISK,
+        .title = "USB disk", .title_color = LCD_YELLOW,
+        .msg = "The computer has the disk", .msg_color = LCD_WHITE,
+        .sel = -1,
     };
 
     screen_draw(&s);
@@ -612,6 +642,8 @@ static const struct picture {
     { "list_settings", list_settings },
     { "settings_list", settings_list },
     { "settings_edit", settings_edit },
+    { "settings_disk_row", settings_disk_row },
+    { "disk", disk },
     { "program_steps", program_steps },
     { "program_run", program_run },
     { "program_run_steps", program_run_steps },

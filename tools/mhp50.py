@@ -523,7 +523,7 @@ def cmd_put(args):
         sys.exit(f"{args.file}: {len(data)} bytes, more than the {PUT_MAX_SIZE} the plate takes")
     dev = require_device()
     shown = name.decode(errors="replace")
-    # The plate stalls every one of these while a run is going, and says so in its log.
+    # The plate stalls every one of these while a run is going or while it is in the disk mode, and says so in its log.
     try:
         dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_PUT_BEGIN, 0, 0, name)
         for offset in range(0, len(data), CHUNK):
@@ -531,7 +531,8 @@ def cmd_put(args):
                               data[offset:offset + CHUNK])
         dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_PUT_END, len(data) & 0xFFFF, len(data) >> 16, None)
     except usb.core.USBError:
-        sys.exit(f"{shown}: the plate refused the upload, because a run is going or the name will not do; see `log`")
+        sys.exit(f"{shown}: the plate refused the upload: a run is going, the plate is in its disk mode, "
+                 "or the name will not do; see `log`")
     # The plate takes the request but writes the file afterwards: read the volume back rather than trust the request.
     there = wait_for_volume(dev, lambda volume: any(
         e["name"].encode() == name and e["size"] == len(data) and not e["is_dir"] for e in volume["files"]))
@@ -547,7 +548,7 @@ def cmd_format(args):
     try:
         dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_FORMAT, 0, 0, None)
     except usb.core.USBError:
-        sys.exit("the plate refused the format, because a run is going; see `log`")
+        sys.exit("the plate refused the format: a run is going or the plate is in its disk mode; see `log`")
     # An empty root directory is not enough: the FAT is what tells a formatted volume from one whose files were
     # merely deleted, and it is read back here rather than taken from the geometry of the disk.
     volume = wait_for_volume(dev, lambda v: not v["files"] and fat_free(v) == v["clusters"],

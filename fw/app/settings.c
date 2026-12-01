@@ -5,25 +5,29 @@
 #include "lcd.h"
 #include "log.h"
 #include "mhp50.h"
-#include "msc.h"
 
 #define PAGE_ADDR           (APP_END - FLASH_PAGE_SIZE)
 #define PAGE_MAGIC          0x53544D48u     /* "HMTS" */
 #define PAGE_VERSION        1u
 #define DC_POWER_W_DEFAULT  90              /* DC_PwrMax, the stock's default */
 
-/* The stored page: the sum is that of all the 32-bit words before it. */
+/* The values are stored in an even number of 16-bit places, the last one 0 when SETTING_COUNT is odd. */
+#define SETTING_VALUES      (SETTING_COUNT + (SETTING_COUNT & 1u))
+
+/* The stored page: the sum is that of all the 32-bit words before it. A change of SETTING_COUNT makes a page that an
+ * older firmware wrote fail the count check in settings_load(), so the defaults come back; that is wanted, there is
+ * no migration. */
 struct page {
     uint32_t magic;
     uint16_t version;
     uint16_t count;
-    int16_t value[SETTING_COUNT];
+    int16_t value[SETTING_VALUES];
     uint32_t sum;
 };
 
-/* An odd SETTING_COUNT would pad the struct, and the pad bytes would go into the sum from uninitialised stack: the
- * page would then never compare equal and settings_save() would erase and write it on every leave. */
-_Static_assert(sizeof(struct page) == 12u + 2u * SETTING_COUNT, "struct page has padding");
+/* A padded struct would put pad bytes into the sum from uninitialised stack: the page would then never compare equal
+ * and settings_save() would erase and write it on every leave. */
+_Static_assert(sizeof(struct page) == 12u + 2u * SETTING_VALUES, "struct page has padding");
 
 struct setting_info {
     const char *name;
@@ -36,7 +40,6 @@ static const struct setting_info infos[SETTING_COUNT] = {
     [SETTING_DC_POWER_W]    = { "DC power",   36,   150, 1, DC_POWER_W_DEFAULT },
     [SETTING_PD_POWER_W]    = { "PD power",   0,    140, 1, 0 },
     [SETTING_TIP_OFFSET_DC] = { "Tip offset", -200, 200, 5, 0 },
-    [SETTING_USB_DISK]      = { "USB disk",   0,    1,   1, 1 },
 };
 
 static int16_t values[SETTING_COUNT];
@@ -46,7 +49,7 @@ static int16_t clamp(uint8_t s, int16_t v)
     return v < infos[s].min ? infos[s].min : v > infos[s].max ? infos[s].max : v;
 }
 
-/* Only the backlight needs a push; the heater, the disk and main.c read the value when they need it. */
+/* Only the backlight needs a push; the heater and main.c read the value when they need it. */
 static void apply(uint8_t s)
 {
     if (s == SETTING_BACKLIGHT) {
@@ -90,9 +93,6 @@ void settings_set(uint8_t s, int16_t v)
     }
     values[s] = v;
     apply(s);
-    if (s == SETTING_USB_DISK) {
-        msc_medium_changed();               /* the host reads the drive again, whichever way it went */
-    }
 }
 
 int16_t settings_min(uint8_t s)
@@ -146,7 +146,6 @@ char *settings_value(uint8_t s, char *out)
 
     switch (s) {
     case SETTING_BEEP:
-    case SETTING_USB_DISK:
         return put_str(out, v != 0 ? "on" : "off");
     case SETTING_DC_POWER_W:
     case SETTING_PD_POWER_W:
@@ -169,7 +168,7 @@ char *settings_value(uint8_t s, char *out)
 
 void settings_save(void)
 {
-    struct page p;
+    struct page p = { 0 };
     const uint32_t *stored = (const uint32_t *)PAGE_ADDR;
     const uint32_t *w = (const uint32_t *)&p;
     bool same = true;

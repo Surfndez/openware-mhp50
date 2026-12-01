@@ -13,15 +13,15 @@
  * the device moves what both agree on, stalls the host's pipe for the rest and reports it in the CSW: the residue,
  * and status 2 (phase error) where the directions or the sizes of READ(10) and WRITE(10) do not match.
  *
- * The host is not the only writer any more: the firmware writes the volume too (disk.c). A host that has it mounted
- * holds its FAT and root directory in a cache of its own, so two things keep the two views from fighting.
+ * The disk is there only in the disk mode of the settings screen (msc_present()): while it is off every command but
+ * INQUIRY and REQUEST SENSE says there is no medium, so the host and the plate never have the volume at once, and a
+ * run, which cannot begin in that mode, writes its log with no host writing beside it. The firmware writes the volume
+ * too (disk.c), and a host that has it mounted holds its FAT and root directory in a cache of its own:
  * msc_medium_changed() makes the next command fail with UNIT ATTENTION, which is how a removable medium tells a host
- * to throw that cache away and read the volume again; and msc_allow_writes(false) refuses WRITE(10) for as long as a
- * run lasts, because the run is writing log pages into clusters the host's cache still believes are free.
+ * to throw that cache away and read the volume again. The mode is not stored: after a reset the plate is no disk.
  */
 
 #include "msc.h"
-#include "settings.h"
 #include "spi.h"
 #include "usb.h"
 
@@ -59,15 +59,13 @@
 #define SENSE_NOT_READY             0x02u
 #define SENSE_MEDIUM_ERROR          0x03u
 #define SENSE_ILLEGAL_REQUEST       0x05u
-#define SENSE_DATA_PROTECT          0x07u
 #define SENSE_UNIT_ATTENTION        0x06u
 #define ASC_WRITE_ERROR             0x0Cu
 #define ASC_INVALID_OPCODE          0x20u
 #define ASC_LBA_OUT_OF_RANGE        0x21u
 #define ASC_INVALID_FIELD_IN_CDB    0x24u
-#define ASC_WRITE_PROTECTED         0x27u
 #define ASC_MEDIUM_MAY_HAVE_CHANGED 0x28u   /* "not ready to ready change, medium may have changed" */
-#define ASC_MEDIUM_NOT_PRESENT      0x3Au   /* "medium not present", the USB disk setting is off */
+#define ASC_MEDIUM_NOT_PRESENT      0x3Au   /* "medium not present", the plate is out of the disk mode */
 
 #define INQUIRY_EVPD                0x01u
 #define REQUEST_SENSE_SIZE          18u
@@ -137,7 +135,7 @@ static uint8_t sense_key;
 static uint8_t sense_asc;
 static uint32_t blocks_written;
 static volatile bool medium_changed;    /* the firmware wrote the volume: tell the host once */
-static volatile bool writes_allowed = true;
+static volatile bool present;           /* the disk mode: the host has the volume; false at every start */
 
 static uint32_t get_le32(const uint8_t *p)
 {
@@ -221,14 +219,14 @@ static enum direction blocks(const uint8_t *cb)
 /* Run the command block: fill reply[] or set up the blocks, return the direction of its data. */
 static enum direction scsi(const uint8_t *cb)
 {
-    /* With the USB disk setting off every command but the two below says there is no medium. Everything the host has
+    /* Out of the disk mode every command but the two below says there is no medium. Everything the host has
      * cached of this volume is stale after the firmware's write; reported once, on the first command after it, as a
      * removable medium reports a medium change. INQUIRY and REQUEST SENSE are left out: SPC has them answer whatever
      * the state of the device, so neither may be failed for this and neither takes it. */
     if (cb[0] != SCSI_REQUEST_SENSE && cb[0] != SCSI_INQUIRY) {
         sense_key = 0;
         sense_asc = 0;
-        if (settings_get(SETTING_USB_DISK) == 0) {
+        if (!present) {
             return fail(SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
         }
         if (medium_changed) {
@@ -277,10 +275,6 @@ static enum direction scsi(const uint8_t *cb)
         put_be32(reply + 4, W25Q_BLOCK_SIZE);
         return reply_in(READ_CAPACITY_SIZE, READ_CAPACITY_SIZE);
     case SCSI_WRITE_10:
-        /* A run owns the volume: it is writing its log into clusters the host's cached FAT still has as free. */
-        if (!writes_allowed) {
-            return fail(SENSE_DATA_PROTECT, ASC_WRITE_PROTECTED);
-        }
         return blocks(cb);
     case SCSI_READ_10:
         return blocks(cb);
@@ -424,15 +418,16 @@ void msc_work(void)
     uint8_t what = job;
     uint32_t epoch_then = epoch;
     bool ok = true;
-    bool write_protected = false;
 
     usb_unlock(lock);
     if (what == JOB_READ) {
         w25q_read(cmd.address, block, W25Q_BLOCK_SIZE);
     } else if (what == JOB_WRITE) {
-        /* The run may have begun after this block was accepted: then it does not go in after all. */
-        write_protected = !writes_allowed;
-        ok = !write_protected && w25q_write_block(cmd.address, block);
+        /*
+         * The medium is taken away between two blocks of a WRITE(10) the host began: present is read when the
+         * command comes in, and the blocks after that would otherwise go into the volume the plate has taken back.
+         */
+        ok = present && w25q_write_block(cmd.address, block);
         if (ok) {
             blocks_written++;
         }
@@ -449,8 +444,11 @@ void msc_work(void)
             send_next_in();
         } else {
             if (!ok) {
-                fail(write_protected ? SENSE_DATA_PROTECT : SENSE_MEDIUM_ERROR,
-                     write_protected ? ASC_WRITE_PROTECTED : ASC_WRITE_ERROR);
+                if (present) {
+                    fail(SENSE_MEDIUM_ERROR, ASC_WRITE_ERROR);
+                } else {
+                    fail(SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
+                }
             }
             data_out_next();
         }
@@ -529,7 +527,8 @@ void msc_medium_changed(void)
     medium_changed = true;
 }
 
-void msc_allow_writes(bool allow)
+void msc_present(bool on)
 {
-    writes_allowed = allow;
+    present = on;
+    medium_changed = true;                  /* so the next entry into the mode starts with a unit attention */
 }
