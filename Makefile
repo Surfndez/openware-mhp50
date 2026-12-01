@@ -90,7 +90,7 @@ help:
 	@echo "make miniware   download the stock Miniware firmware into vendor/miniware/ (make stock fetches the V3.02 zip itself)"
 	@echo "make clean      remove build output"
 	@echo "BENCH_HOST=user@host runs the targets below on that host over ssh; empty (default): on this computer. Put it in local.mk"
-	@echo "make install    copy the loader onto the DFU disk of the plate (plugged in with A held; Linux, root); once"
+	@echo "make install    copy the loader and the application in one hex onto the DFU disk of the plate (plugged in with A held; Linux, root); once"
 	@echo "make stock      put the stock APP V3.02 and UI V2.01 back through the same DFU disk"
 	@echo "make flash      build the app and flash it over USB through the loader"
 	@echo "make info       print what the plate reports over USB (loader or app, build id)"
@@ -214,8 +214,8 @@ miniware: $(MINIWARE_ZIPS)
 STOCK_ZIP := vendor/miniware/MHP50APPV302.zip
 STOCK_HEX := MHP50APPV302_Part1.hex MHP50APPV302_Part2.hex MHP50UIV201.hex
 
-install: loader
-	$(call on_bench,tools/dfu.sh $(LOADER_HEX),sh tools/dfu.sh $(LOADER_HEX))
+install: $(BUILD)/mhp50_full.hex
+	$(call on_bench,tools/dfu.sh $(BUILD)/mhp50_full.hex,sh tools/dfu.sh $(BUILD)/mhp50_full.hex)
 
 stock: $(STOCK_ZIP)
 	rm -rf build/stock && mkdir -p build/stock

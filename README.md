@@ -2,31 +2,34 @@
 
 # openware-mhp50
 
-Open firmware for the Miniware MHP50 mini hot plate (CH32F208WBU6). The stock firmware is taken apart in
-`docs/mhp50.md`; the goal and the owner's decisions are in `docs/SPEC.md`.
+Open firmware for the Miniware MHP50 mini hot plate (CH32F208WBU6). Written from scratch; how the stock firmware
+and the hardware work is in [docs/mhp50.md](docs/mhp50.md) (in Russian), and what this firmware is for is in
+[docs/SPEC.md](docs/SPEC.md).
 
 OpenWare is a project to rewrite the bad firmware of Miniware's excellent hardware. Its other firmware:
 [openware-ts1c](https://github.com/vvzvlad/openware-ts1c) for the TS1C cordless soldering station and its iron.
 
-Right now the repository holds a permanent USB loader and an application. It identifies the module in the socket (the
-plates by their 1-Wire EEPROM, the iron adapters by PA3) and reads the temperatures by the stock formulas. Any module
-works in one of two modes: a constant temperature set with the buttons (5 °C a press), or a G-code profile picked from
-the files on the plate's USB disk. A profile walks the setpoint by time and drives the fan (`M200`, never below the
-stock curve), the RGB LED (`M150`) and the buzzer (`K150`). The plates heat in both modes with the stock's heater and
-regulator, from the DC jack (8 V or more) or from a USB-PD charger; the iron adapters do not heat yet. The stock's
-protections stop the heating: no plate (the thermocouple open, or the heater resistance outside 2–7 Ω), the plate
-tilted over 30°, the module body above 80 °C, the input below 8 V (or a dip below 4.5 V); the stock's time limit in
-constant temperature is left out on purpose, it heats until stopped. The plate talks USB-PD to a charger on its
-USB-C, asks for the most powerful fixed profile up to 20 V and heats on what it is granted, within the power of the
-contract. To the computer the application is the stock
-USB disk `MHP50_APP` (the same volume in the plate's external flash), where the profiles go — in the disk mode, which
-is entered from the settings for as long as it takes to copy a file; outside it the computer sees no medium and the
-volume belongs to the plate, so the two never write it at once. It keeps a crash record and writes what the screen
-shows into a log, and the log of the last run also lands on that disk as `RUNLOG.TXT`, written as the run goes, so a
-computer plugged in afterwards sees what happened. Both show up on USB as 1209:0003; `tools/mhp50.py` talks to them
-(`info`, `flash`, `log`, `fault`, `press`, `ls`, `get`, `put` and `format` for the files on the disk, memory and
-W25Q64 reads). The loader is installed once through the stock Miniware DFU disk at 0x08010000; after that the
-application (0x08012000) is flashed over USB with `make flash`, without any button.
+**Status: early.** It runs on the author's plate. Use it at your own risk ([LICENSE](LICENSE)). The stock firmware
+can always be put back: the Miniware updater sits in a part of the flash this firmware never writes.
+
+## How it differs from the stock firmware
+
+| | Stock (APP V3.02) | This firmware |
+|---|---|---|
+| Reflow | One built-in profile with six numbers: rise, keep, weld, then cooling to 40 °C. A phase ends when the plate is above its target, and nothing times out | Any number of profiles, text files with the extension `.gcode` on the plate's own USB disk. Each is a list of steps with their own times, tolerances and settle times, and it drives the fan, the RGB LED and the buzzer along the way. A step that cannot reach its target gives up and says which one it was |
+| Constant temperature | Three presets, and `TIME OVER` cuts the heating `HotOvrTim` minutes after the start (20 by default); pressing the buttons does not reset that count | Four presets, each editable on the plate, or a setpoint set with the buttons 5 °C at a press. No time limit: it heats until it is stopped |
+| USB-C | Takes a fixed PD profile up to 28 V; the input is chosen once, at the start, so a DC plug put in later is not noticed | Takes the most powerful fixed profile up to 20 V and heats inside the power of the contract, which a setting can cap further. Outside a run the input is chosen afresh every second, so a DC plug put in later is taken without a restart |
+| The USB disk | The computer always has the volume | The computer sees a medium only in the disk mode, entered from the settings for as long as it takes to copy a file; outside it the volume belongs to the plate, so the two never write it at once |
+| What a run leaves behind | Nothing | `RUNLOG.TXT` on that disk, written as the run goes: the plate, the setpoint, the fan and how hard it is heating, second by second |
+| Updates | Only through the Miniware DFU disk, holding a button while plugging in | A loader of its own at 0x08010000: the application is flashed over USB with no buttons at all (`tools/mhp50.py flash`). The Miniware updater stays where it is |
+| Looking inside | A Bluetooth service for the settings | A log of everything the plate did, the screen among it, read over USB (`tools/mhp50.py log`), a record of the last crash, and a debug build that broadcasts the same log over Bluetooth while the USB-C socket is busy with a charger |
+| Tilt | Always on | Can be switched off, for the times when a plate that is not level is the point |
+| Source | Closed | MIT, and the interface can be tried in a browser before anything is flashed |
+
+The protections are the stock's own and they stop a run the same way: no plate (the thermocouple open, or the heater
+resistance outside 2–7 Ω), the plate tilted over 30°, the module body above 80 °C, the input below 8 V or a dip
+below 4.5 V. The plates heat with the stock's heater and regulator, from the DC jack (8 V or more) or from a USB-PD
+charger; the iron adapters are identified and measured, but they do not heat yet.
 
 ## Try the interface without a plate
 
@@ -45,52 +48,22 @@ for: it starts and stops the heating, opens the settings, opens a value for edit
 Home is the list: its first row is heating by hand, the rows under it are the profiles on the disk, and the last
 one is the settings - backlight, buzzer, the power limit of the DC jack, a thermocouple offset, a limit for
 USB-PD, where 0 means the whole power of the contract, and the tilt sensor, which can be turned off when a plate
-that is not level is the point. They live in a flash page of their own, so they survive
-both a restart and a firmware update. The last row of the settings is not a value but the way into the disk mode.
+that is not level is the point. They live in a flash page of their own, so they survive a restart. The last row of
+the settings is not a value but the way into the disk mode.
+
+The row of heating by hand opens a list of its own: four presets, a row that sets the temperature with the buttons,
+and a row that opens the four presets for editing. A hold on the right there heats to the preset the list stands on.
 
 <img src="docs/screens/list_home.png" width="320">
 
 A running profile draws what it planned against what the plate is doing - the dotted curve is the plan, whole from
-the first second, and the solid line is the measurement over it - with the temperature as the one big number and
-what the run is doing at the bottom.
+the first second, and the solid line is the measurement over it - with the temperature as the one big number, the
+watts the plate takes and the watts the input allows beside it, and what the run is doing at the bottom.
 
 <img src="docs/screens/program_run.png" width="320">
 
 Every screen is in `docs/UI.md`, and the pictures there are drawn by the firmware's own drawing code on a computer
 (`make screens`), so they are what the glass shows, not mock-ups.
-
-## Build
-
-Needs `arm-none-eabi-gcc`, Python 3 and `curl`. The first build downloads three CH32F20x headers of the
-WCH EVT into `vendor/wch/` (see License).
-
-```
-make loader     # build/loader/mhp50_loader.hex, in the form of the stock Miniware hex
-make app        # build/app/mhp50_app.hex
-```
-
-Settings of one checkout go into `local.mk`, which is not committed: `CROSS=/path/to/arm-none-eabi-` if the compiler is
-not on `PATH`, `BENCH_HOST=user@host` if the plate is plugged into another computer.
-
-## On the plate
-
-The targets run the tools on this computer, which then needs Python 3 with `pyusb`, or over ssh on `BENCH_HOST` when
-it is set: `rsync` and `ssh` here, Python 3 there, and the targets put `pyusb` into a venv on that host themselves.
-`make stock` needs `unzip`. `make install` and `make stock` mount the DFU disk with `tools/dfu.sh`, which needs Linux
-and root; elsewhere copy the hex onto the `MHP50_DFU` disk by hand.
-
-```
-make install    # once, plate plugged in with A held: copy the loader onto the MHP50_DFU disk; then replug without buttons
-make flash      # build the app and flash it over USB through the loader
-make info       # loader or app, build id
-make log        # the application log kept in RAM (make log-follow keeps following it)
-make fault      # the recorded crash of the application, if any
-make press BUTTON=a LONG=1   # press a button of the plate over USB, here a long A
-make dump       # bootloader, option bytes, UID and W25Q64 into vendor/miniware/dump/ (the app must run)
-make stock      # plate plugged in with A held: the stock APP V3.02 and UI V2.01 back
-```
-
-`make help` lists the targets.
 
 ## Heating profiles
 
@@ -159,6 +132,77 @@ for getting the moisture out of a board.
 
 Profiles travel over USB without the DFU disk: `tools/mhp50.py put profiles/leadfree.gcode` puts one on the plate,
 `ls` lists what is there and says which files parse, and `get` takes one back.
+
+## Install
+
+Download `mhp50_full.hex` from the [releases](https://github.com/vvzvlad/openware-mhp50/releases): it is the loader
+and the application in one file, and it goes onto a plate that still has the stock firmware.
+
+1. Unplug the plate. Holding button **A**, plug its USB-C into a computer: a disk `MHP50_DFU` appears.
+2. Copy `mhp50_full.hex` onto it. The disk comes back with the file renamed `mhp50_full.rdy`.
+3. Unplug the plate and plug it in again, without holding anything.
+
+If the file comes back as `.err` instead, copy it once more and leave the `.err` file where it is.
+
+Copying:
+
+- macOS: drag the file onto the disk in the Finder; `cp` in the Terminal does not work.
+- Linux: `sudo mount -t msdos /dev/sdX /mnt && sudo cp mhp50_full.hex /mnt/ && sync && sudo umount /mnt`, with the
+  disk's device for `sdX`. From a checkout, `make install` builds the same file and does this with `tools/dfu.sh`.
+- Windows: not tested.
+
+## Update
+
+The loader takes a new application over USB, with no buttons and without the DFU disk (Python 3 with `pyusb`):
+
+```sh
+python3 tools/mhp50.py flash mhp50_app.hex
+python3 tools/mhp50.py info        # which image runs, and its build id
+```
+
+From a checkout the same thing is `make flash`. On Linux this needs root or a udev rule for USB 1209:0003; on macOS
+`pyusb` needs `libusb` (`brew install libusb`).
+
+## Back to the stock firmware
+
+Download Miniware's [MHP50APPV302.zip](https://forum.minidso.com/forumdownload/MHP50APPV302.zip) (from the
+[Miniware forum](https://forum.minidso.com/forum.php?mod=viewthread&tid=5652)) and copy its hex files onto the
+`MHP50_DFU` disk the way "Install" describes, holding **A** while plugging the plate in. From a checkout, `make
+stock` fetches them and does it. The stock bootloader, the option bytes, the chip UID and the external flash are
+never written by this firmware, so the plate goes back to where it was.
+
+## Build
+
+Needs `arm-none-eabi-gcc`, Python 3 and `curl`. The first build downloads three CH32F20x headers of the
+WCH EVT into `vendor/wch/` (see License).
+
+```
+make loader     # build/loader/mhp50_loader.hex, in the form of the stock Miniware hex
+make app        # build/app/mhp50_app.hex
+```
+
+Settings of one checkout go into `local.mk`, which is not committed: `CROSS=/path/to/arm-none-eabi-` if the compiler is
+not on `PATH`, `BENCH_HOST=user@host` if the plate is plugged into another computer.
+
+## On the plate
+
+The targets run the tools on this computer, which then needs Python 3 with `pyusb`, or over ssh on `BENCH_HOST` when
+it is set: `rsync` and `ssh` here, Python 3 there, and the targets put `pyusb` into a venv on that host themselves.
+`make stock` needs `unzip`. `make install` and `make stock` mount the DFU disk with `tools/dfu.sh`, which needs Linux
+and root; elsewhere copy the hex onto the `MHP50_DFU` disk by hand.
+
+```
+make install    # once, plate plugged in with A held: copy the loader onto the MHP50_DFU disk; then replug without buttons
+make flash      # build the app and flash it over USB through the loader
+make info       # loader or app, build id
+make log        # the application log kept in RAM (make log-follow keeps following it)
+make fault      # the recorded crash of the application, if any
+make press BUTTON=a LONG=1   # press a button of the plate over USB, here a long A
+make dump       # bootloader, option bytes, UID and W25Q64 into vendor/miniware/dump/ (the app must run)
+make stock      # plate plugged in with A held: the stock APP V3.02 and UI V2.01 back
+```
+
+`make help` lists the targets.
 
 ## License
 
