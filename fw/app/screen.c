@@ -124,6 +124,7 @@ static void bar(unsigned y, const char *left, const char *right, uint16_t color)
  */
 enum icon {
     ICON_NONE, ICON_UP, ICON_DOWN, ICON_COLDER, ICON_HOTTER, ICON_START, ICON_STOP, ICON_BACK, ICON_SET, ICON_STEPS,
+    ICON_GEAR, ICON_DONE, ICON_EDIT,
 };
 
 static const uint16_t icon_bits[][LCD_ICON_BOX] = {
@@ -262,9 +263,54 @@ static const uint16_t icon_bits[][LCD_ICON_BOX] = {
      *               
      */
     { 0x000, 0x000, 0x7EC, 0x000, 0x000, 0x7EC, 0x000, 0x000, 0x7EC, 0x000, 0x000, 0x000 },
+    /*
+     *       ####    
+     *    ## #### ## 
+     *    ########## 
+     *     ###  ###  
+     *   ####    ####
+     *   ####    ####
+     *   ####    ####
+     *   ####    ####
+     *     ###  ###  
+     *    ########## 
+     *    ## #### ## 
+     *       ####    
+     */
+    { 0x0F0, 0x6F6, 0x7FE, 0x39C, 0xF0F, 0xF0F, 0xF0F, 0xF0F, 0x39C, 0x7FE, 0x6F6, 0x0F0 },
+    /*
+     *               
+     *             ##
+     *            ###
+     *           ### 
+     *   ##     ###  
+     *   ###   ###   
+     *    ### ###    
+     *     #####     
+     *      ###      
+     *       #       
+     *               
+     *               
+     */
+    { 0x000, 0xC00, 0xE00, 0x700, 0x383, 0x1C7, 0x0EE, 0x07C, 0x038, 0x010, 0x000, 0x000 },
+    /*
+     *               
+     *           ##  
+     *          #### 
+     *         ##### 
+     *        ####   
+     *       ####    
+     *      ####     
+     *     ####      
+     *    ####       
+     *    ###        
+     *    ##         
+     *               
+     */
+    { 0x000, 0x300, 0x780, 0x7C0, 0x1E0, 0x0F0, 0x078, 0x03C, 0x01E, 0x00E, 0x006, 0x000 },
 };
 
-_Static_assert(sizeof icon_bits / sizeof icon_bits[0] == ICON_STEPS, "an icon without a picture");
+_Static_assert(sizeof icon_bits / sizeof icon_bits[0] == ICON_EDIT, "an icon without a picture");
 
 /*
  * docs/UI.md 6: what the four presses do on this screen, ICON_NONE where a press does nothing. The order is the
@@ -277,16 +323,29 @@ static void labels(const struct screen *s, uint8_t out[4])
     out[0] = out[1] = out[2] = out[3] = ICON_NONE;
     switch (s->id) {
     case SCREEN_LIST:
-        if (s->n_rows > 1u) {                               /* one row: nothing to move through */
-            out[0] = ICON_UP;
-            out[3] = ICON_DOWN;
-        }
+        out[0] = ICON_UP;                                   /* manual heating and settings: never fewer than two rows */
+        out[3] = ICON_DOWN;
         if (s->sel == 0) {                                  /* row 0 is manual heating: the hold opens its setpoint */
             out[1] = ICON_SET;
-        } else if (s->sel > 0 && s->sel < (int)s->n_rows && !s->rows[s->sel].bad) {
+        } else if (s->sel == (int)s->n_rows - 1) {          /* the last row is the settings: the hold opens them */
+            out[1] = ICON_GEAR;
+        } else if (s->sel > 0 && !s->rows[s->sel].bad) {
             out[1] = ICON_STEPS;
         }
         out[2] = start;
+        break;
+    case SCREEN_SETTINGS:
+        if (s->editing) {                                   /* the taps change the value, either hold is done */
+            out[0] = ICON_COLDER;
+            out[1] = ICON_BACK;
+            out[2] = ICON_DONE;
+            out[3] = ICON_HOTTER;
+        } else {
+            out[0] = ICON_UP;
+            out[1] = ICON_BACK;
+            out[2] = ICON_EDIT;
+            out[3] = ICON_DOWN;
+        }
         break;
     case SCREEN_MANUAL:
         out[0] = ICON_COLDER;
@@ -469,7 +528,7 @@ void screen_draw(const struct screen *s)
     button_column(COL_R, label[3], label[2]);
     lcd_fill(SEP_L, ZONE_Y, SEP_W, ZONE_H, LCD_GREY);
     lcd_fill(SEP_R, ZONE_Y, SEP_W, ZONE_H, LCD_GREY);
-    if (s->id == SCREEN_LIST || s->id == SCREEN_STEPS) {
+    if (s->id == SCREEN_LIST || s->id == SCREEN_STEPS || s->id == SCREEN_SETTINGS) {
         field_rows(s);
     } else if (s->chart != 0) {
         field_big(s, CHART_Y - BIG_Y);

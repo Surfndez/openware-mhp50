@@ -267,13 +267,24 @@ static const struct screen_row step_rows[] = {
 
 #define REFLOW_STEPS    (sizeof step_rows / sizeof step_rows[0])
 
-/* The home list: manual heating, then the programs of the disk, the last of which did not parse (docs/UI.md 5). */
+/* The home list: manual heating, the programs of the disk, the last of which did not parse, then the settings. */
 static const struct screen_row list_rows[] = {
     { "Manual heating", false }, { "Stock reflow", false }, { "Lead-free 245C", false },
-    { "Dry 80C 20min", false }, { "rework_v2.gcode", true },
+    { "Dry 80C 20min", false }, { "rework_v2.gcode", true }, { "Settings", false },
 };
 
 #define LIST_ROWS       (sizeof list_rows / sizeof list_rows[0])
+
+/* The home list of a disk with no program on it. */
+static const struct screen_row list_rows_empty[] = { { "Manual heating", false }, { "Settings", false } };
+
+/* The settings screen with the defaults of fw/app/settings.c: the text is the "name: value" main.c builds. */
+static const struct screen_row settings_rows[] = {
+    { "Backlight: 7", false }, { "Beep: on", false }, { "DC power: 90 W", false },
+    { "PD power: 0 W", false }, { "Tip offset: 0.0 C", false }, { "USB disk: on", false },
+};
+
+#define SETTINGS_ROWS   (sizeof settings_rows / sizeof settings_rows[0])
 #define REFLOW_FULL     "Stock reflow for 1.6mm PCB"
 
 /*
@@ -379,14 +390,53 @@ static void list_manual(void)
     screen_draw(&s);
 }
 
-/* "Список: программ на диске нет": the manual row is always there, so there is nothing to move through. */
+/* "Список: программ на диске нет": the manual row and the settings are always there. */
 static void list_empty(void)
 {
     struct screen s = {
         .id = SCREEN_LIST, .can_start = true,
         .title = "Manual heating", .title_color = LCD_YELLOW,
         .msg = "Copy a .gcode file by USB", .msg_color = LCD_WHITE,
-        .rows = list_rows, .n_rows = 1, .view = 0, .sel = 0,
+        .rows = list_rows_empty, .n_rows = 2, .view = 0, .sel = 0,
+    };
+
+    screen_draw(&s);
+}
+
+/* "Список: выбраны настройки": the last row, the gear on the hold of the left button, no start and no message. */
+static void list_settings(void)
+{
+    struct screen s = {
+        .id = SCREEN_LIST,
+        .title = "Settings", .title_color = LCD_YELLOW,
+        .msg = "", .msg_color = LCD_WHITE,
+        .rows = list_rows, .n_rows = LIST_ROWS, .view = LIST_ROWS - SCREEN_ROWS_SEEN, .sel = LIST_ROWS - 1,
+    };
+
+    screen_draw(&s);
+}
+
+/* "Настройки": the second row selected, nothing open. */
+static void settings_list(void)
+{
+    struct screen s = {
+        .id = SCREEN_SETTINGS,
+        .title = "Settings", .title_color = LCD_YELLOW,
+        .msg = "", .msg_color = LCD_WHITE,
+        .rows = settings_rows, .n_rows = SETTINGS_ROWS, .view = 0, .sel = 1,
+    };
+
+    screen_draw(&s);
+}
+
+/* "Настройки: правка": the same row open, the taps change it. */
+static void settings_edit(void)
+{
+    struct screen s = {
+        .id = SCREEN_SETTINGS, .editing = true,
+        .title = "Settings", .title_color = LCD_YELLOW,
+        .msg = "Short presses change it", .msg_color = LCD_WHITE,
+        .rows = settings_rows, .n_rows = SETTINGS_ROWS, .view = 0, .sel = 1,
     };
 
     screen_draw(&s);
@@ -559,6 +609,9 @@ static const struct picture {
     { "list_home", list_home },
     { "list_manual", list_manual },
     { "list_empty", list_empty },
+    { "list_settings", list_settings },
+    { "settings_list", settings_list },
+    { "settings_edit", settings_edit },
     { "program_steps", program_steps },
     { "program_run", program_run },
     { "program_run_steps", program_run_steps },

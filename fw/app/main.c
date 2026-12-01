@@ -60,6 +60,7 @@
 #include "regulator.h"
 #include "runlog.h"
 #include "screen.h"
+#include "settings.h"
 #include "tilt.h"
 #include "usb.h"
 #include "spi.h"
@@ -257,12 +258,16 @@ static volatile enum ui_state state = UI_IDLE;      /* run_going() reads it in t
 static enum screen_id screen_now = SCREEN_LIST;
 static int16_t hold_dc = HOLD_START_DC;
 
-/* The list of docs/UI.md 5: row 0 is manual heating, the files of the disk follow, so there is always one row. */
-#define LIST_ROWS           (1u + DISK_MAX_FILES)
+/* The list of docs/UI.md 5: row 0 is manual heating, the files of the disk follow and the settings come last, so
+ * there are always two rows. */
+#define LIST_ROWS           (2u + DISK_MAX_FILES)
 #define NO_FILE             LIST_ROWS           /* prof holds no file of the list */
 static uint8_t sel_row;                     /* the row the list has selected */
 static uint8_t list_view;                   /* the first row of the list's page */
 static uint8_t steps_view;                  /* the first row of the steps page */
+static uint8_t settings_sel;                /* the setting the settings screen has selected */
+static uint8_t settings_view;               /* the first row of the settings page */
+static bool settings_editing;               /* its value is open: the taps change it */
 static uint8_t followed_row = 0xFFu;        /* the row the steps page last moved to show: a tap may scroll away */
 
 static struct profile prof;                 /* the profile of the selected row, or of the run going */
@@ -288,6 +293,8 @@ static uint16_t end_color = LCD_RED;
 /* The rows of the two lists, and the text of the step rows: a row for every G-code line that carries a step. */
 static struct screen_row list_rows[LIST_ROWS];
 static struct screen_row step_rows[PROFILE_MAX_STEPS];
+static struct screen_row settings_rows[SETTING_COUNT];
+static char settings_text[SETTING_COUNT][SCREEN_ROW_CHARS + 1u];
 static char step_text[PROFILE_MAX_STEPS][ROW_LEN];
 static uint8_t row_of_step[PROFILE_MAX_STEPS];
 static uint8_t n_step_rows;
@@ -338,16 +345,22 @@ static bool run_going(void)
     return state == UI_RUNNING;
 }
 
-/* How many rows the list has: manual heating, then the files of the disk, so it is never empty (docs/UI.md 5). */
+/* How many rows the list has: manual heating, the files of the disk, then the settings (docs/UI.md 5). */
 static unsigned list_count(void)
 {
-    return 1u + disk_count();
+    return 2u + disk_count();
 }
 
-/* The file of the disk the selected row stands for, or NULL when row 0, manual heating, is selected. */
+/* Whether the last row, the settings, is the one selected. */
+static bool sel_settings(void)
+{
+    return sel_row == list_count() - 1u;
+}
+
+/* The file of the disk the selected row stands for, or NULL when manual heating or the settings are selected. */
 static const struct disk_file *sel_file(void)
 {
-    return sel_row != 0 && sel_row < list_count() ? disk_file(sel_row - 1u) : 0;
+    return sel_row != 0 && !sel_settings() ? disk_file(sel_row - 1u) : 0;
 }
 
 /* The name of a program as a bar shows it: the P001 name, or the file's own when it has none. */
@@ -661,14 +674,14 @@ static uint8_t page_of(uint8_t view, uint8_t at, unsigned n)
     return view;
 }
 
-/* The list is a ring: off the last row a tap lands on the first, and off the first on the last. */
-static void move_sel(int step)
+/* A list is a ring: off the last row a tap lands on the first, and off the first on the last. */
+static void move_sel(uint8_t *sel, uint8_t *view, unsigned count, int step)
 {
-    int n = (int)list_count();
-    int at = (int)sel_row + step;
+    int n = (int)count;
+    int at = (int)*sel + step;
 
-    sel_row = (uint8_t)(at < 0 ? n - 1 : at >= n ? 0 : at);
-    list_view = page_of(list_view, sel_row, list_count());
+    *sel = (uint8_t)(at < 0 ? n - 1 : at >= n ? 0 : at);
+    *view = page_of(*view, *sel, count);
 }
 
 /* The steps screen has no cursor of its own: a tap scrolls its page (docs/UI.md 5). */
@@ -689,11 +702,31 @@ static void set_hold(int step)
     }
 }
 
-/* A hold of the left button on the list: the setpoint of manual heating, or the steps of a program. */
+/* The row of a setting as the screen shows it: "name: value". */
+static void settings_row(uint8_t i)
+{
+    settings_value(i, put_str(put_str(settings_text[i], settings_name(i)), ": "));
+    settings_rows[i].text = settings_text[i];
+    settings_rows[i].bad = false;
+}
+
+/* A tap of the editing: the value a step down or up, applied at once by settings_set(). */
+static void settings_change(int dir)
+{
+    settings_set(settings_sel, (int16_t)(settings_get(settings_sel) + dir * settings_step(settings_sel)));
+    settings_row(settings_sel);
+}
+
+/* A hold of the left button on the list: the setpoint of manual heating, the settings, or the steps of a program. */
 static void open_row(void)
 {
     if (sel_row == 0) {
         go(SCREEN_MANUAL);
+    } else if (sel_settings()) {
+        for (uint8_t i = 0; i < SETTING_COUNT; i++) {
+            settings_row(i);
+        }
+        go(SCREEN_SETTINGS);
     } else if (profile_ready()) {
         go(SCREEN_STEPS);
     }
@@ -707,11 +740,50 @@ static void press(uint8_t event)
     switch (screen_now) {
     case SCREEN_LIST:
         switch (event) {
-        case BUTTON_A_SHORT: move_sel(-1); break;
-        case BUTTON_B_SHORT: move_sel(1); break;
+        case BUTTON_A_SHORT: move_sel(&sel_row, &list_view, list_count(), -1); break;
+        case BUTTON_B_SHORT: move_sel(&sel_row, &list_view, list_count(), 1); break;
         case BUTTON_A_LONG:  open_row(); break;
-        case BUTTON_B_LONG:  start_run(); break;
+        case BUTTON_B_LONG:
+            if (!sel_settings()) {                      /* nothing starts from the settings row */
+                start_run();
+            }
+            break;
         default:             break;
+        }
+        break;
+    case SCREEN_SETTINGS:
+        switch (event) {
+        case BUTTON_A_SHORT:
+            if (settings_editing) {
+                settings_change(-1);
+            } else {
+                move_sel(&settings_sel, &settings_view, SETTING_COUNT, -1);
+            }
+            break;
+        case BUTTON_B_SHORT:
+            if (settings_editing) {
+                settings_change(1);
+            } else {
+                move_sel(&settings_sel, &settings_view, SETTING_COUNT, 1);
+            }
+            break;
+        case BUTTON_A_LONG:                             /* editing: save and back to the list; else back to the list */
+            if (settings_editing) {
+                settings_editing = false;
+                settings_save();
+            }
+            go(SCREEN_LIST);
+            break;
+        case BUTTON_B_LONG:                             /* editing: save and stay; else open the value */
+            if (settings_editing) {
+                settings_editing = false;
+                settings_save();
+            } else {
+                settings_editing = true;
+            }
+            break;
+        default:
+            break;
         }
         break;
     case SCREEN_MANUAL:
@@ -854,13 +926,18 @@ static void drive_heater(void)
 
 static void sound_beeps(void)
 {
-    for (uint8_t n = (uint8_t)(run.beeps + beeps_wanted); n != 0; n--) {
+    uint8_t count = (uint8_t)(run.beeps + beeps_wanted);
+
+    run.beeps = 0;
+    beeps_wanted = 0;
+    if (settings_get(SETTING_BEEP) == 0) {      /* muted: no sound and no wait either */
+        return;
+    }
+    for (uint8_t n = count; n != 0; n--) {
         iwdg_kick();
         beep();
         delay_ms(100);
     }
-    run.beeps = 0;
-    beeps_wanted = 0;
 }
 
 /* Read the module and the sensors; a run does not outlive its module. */
@@ -1025,8 +1102,10 @@ static void build_screen(struct screen *s)
         const struct disk_file *f = sel_file();
 
         for (unsigned i = 0; i < n && i < LIST_ROWS; i++) {
-            list_rows[i].text = i == 0 ? "Manual heating" : file_title(disk_file(i - 1u));
-            list_rows[i].bad = i != 0 && !disk_file(i - 1u)->valid;
+            bool file = i != 0 && i != n - 1u;
+
+            list_rows[i].text = i == 0 ? "Manual heating" : file ? file_title(disk_file(i - 1u)) : "Settings";
+            list_rows[i].bad = file && !disk_file(i - 1u)->valid;
         }
         s->rows = list_rows;
         s->n_rows = (uint8_t)(n < LIST_ROWS ? n : LIST_ROWS);
@@ -1034,8 +1113,10 @@ static void build_screen(struct screen *s)
         s->view = list_view;
         s->sel = (int8_t)sel_row;
         s->can_start = can_start(prof_ok);
-        put_name(bar_title, f != 0 ? file_title(f) : "Manual heating", SCREEN_BAR_CHARS);
-        if (f != 0) {
+        put_name(bar_title, f != 0 ? file_title(f) : sel_settings() ? "Settings" : "Manual heating", SCREEN_BAR_CHARS);
+        if (sel_settings()) {
+            /* the settings row has nothing to say, and no start: the message bar stays empty */
+        } else if (f != 0) {
             program_message(s, block);
         } else if (notice[0] != '\0') {
             put_str(bar_msg, notice);
@@ -1072,6 +1153,18 @@ static void build_screen(struct screen *s)
             put_str(bar_msg, block);
         } else {
             put_str(bar_msg, "Ready to heat");
+        }
+        break;
+    case SCREEN_SETTINGS:
+        put_str(bar_title, "Settings");
+        s->rows = settings_rows;
+        s->n_rows = SETTING_COUNT;
+        settings_view = page_of(settings_view, settings_sel, SETTING_COUNT);
+        s->view = settings_view;
+        s->sel = (int8_t)settings_sel;
+        s->editing = settings_editing;
+        if (settings_editing) {
+            put_str(bar_msg, "Short presses change it");
         }
         break;
     case SCREEN_STEPS:
@@ -1153,13 +1246,14 @@ static void log_screen(const struct screen *s)
 {
     static const char *const name[] = {
         [SCREEN_LIST] = "list", [SCREEN_MANUAL] = "manual", [SCREEN_STEPS] = "steps",
-        [SCREEN_RUN] = "run", [SCREEN_END] = "end",
+        [SCREEN_RUN] = "run", [SCREEN_END] = "end", [SCREEN_SETTINGS] = "settings",
     };
     char line[sizeof logged];
     char *p = put_str(put_str(line, "scr "), name[s->id]);
 
     /* Which of the two the right button offers, as the log words it: docs/UI.md 5 takes start away, it does not grey it. */
     p = put_str(p, s->running ? " stop" : s->can_start ? " start" : "");
+    p = put_str(p, s->editing ? " edit" : "");
     p = put_bar(put_str(p, " | "), s->title, s->title_right);
     p = put_bar(put_str(p, " | "), s->msg, s->msg_right);
     if (s->rows != 0) {
@@ -1246,6 +1340,7 @@ int main(void)
     lcd_init();
     adc_init();
     heater_init();
+    settings_load();
     tilt_init();
     module_init();
     led_init();

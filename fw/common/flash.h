@@ -1,4 +1,4 @@
-/* Programming of the CH32F208 internal flash (WCH EVT ch32f20x_flash.c), linked into the loader only. */
+/* Programming of the CH32F208 internal flash (WCH EVT ch32f20x_flash.c), linked into the loader and the application (settings.c). */
 
 #ifndef FLASH_H
 #define FLASH_H

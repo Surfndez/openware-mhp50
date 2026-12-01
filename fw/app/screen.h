@@ -16,11 +16,12 @@
 
 /* Which screen of docs/UI.md 5 this is; it chooses what the field holds and what the four presses do (docs/UI.md 6). */
 enum screen_id {
-    SCREEN_LIST,                /* the list, which is home: row 0 is manual heating, the programs of the disk below */
+    SCREEN_LIST,                /* the list, which is home: manual heating, the programs of the disk, settings last */
     SCREEN_MANUAL,              /* manual heating: the setpoint while it stands, the chart while it heats */
     SCREEN_STEPS,               /* the steps of a program, standing or while it runs */
     SCREEN_RUN,                 /* a program running: the temperature of the plate and the chart */
     SCREEN_END,                 /* a run that finished or was stopped: the title says which */
+    SCREEN_SETTINGS,            /* the settings, a row each, "name: value"; one of them may be open for editing */
 };
 
 #define SCREEN_CHART_COLS   128u /* one sample a pixel column of the chart (docs/UI.md 4) */
@@ -34,7 +35,7 @@ enum screen_id {
 /* A column of the plan where the program has nothing planned any more: that column of the dotted curve is empty. */
 #define SCREEN_PLAN_NONE    INT16_MIN
 
-/* One row of a list: a program of the disk, a step of a program, or the manual heating row. */
+/* One row of a list: a program of the disk, a step of a program, a setting, or the manual heating or settings row. */
 struct screen_row {
     const char *text;           /* SCREEN_ROW_CHARS of it are seen */
     bool bad;                   /* a program that did not parse: drawn red, and red behind it when it is selected */
@@ -71,6 +72,7 @@ struct screen {
     /* What the buttons do here, on top of what the screen is (docs/UI.md 6). */
     bool running;               /* the plate is heating: no way back out of a run, and stop instead of start */
     bool can_start;             /* start is offered; it goes away when the application knows a start cannot work */
+    bool editing;               /* SCREEN_SETTINGS: the selected value is open, and the two taps change it */
 
     /* The title bar: the name of the screen, and the module's name or "step 4 of 5" against the right edge. */
     const char *title;
@@ -90,7 +92,7 @@ struct screen {
     const struct screen_chart *chart;   /* NULL: no run to draw */
     int16_t set_dc;                     /* where manual heating is told to go, 0.1 C */
 
-    /* The rows (SCREEN_LIST, SCREEN_STEPS): n_rows of them, the page starting at view, sel drawn inverted. */
+    /* The rows (SCREEN_LIST, SCREEN_STEPS, SCREEN_SETTINGS): n_rows of them, the page from view, sel inverted. */
     const struct screen_row *rows;
     uint8_t n_rows;             /* all there are, not the ones seen: the scroll bar is drawn from it */
     uint8_t view;               /* the first row of the page */

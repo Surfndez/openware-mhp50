@@ -28,10 +28,14 @@
 #define LCD_MARK_H          3u
 
 /*
- * The backlight (80 %) and the whole ST7735 init as the Miniware bootloader does it, rotation 3 (160 x 80
+ * The backlight (LCD_BACKLIGHT_DEFAULT) and the whole ST7735 init as the Miniware bootloader does it, rotation 3 (160 x 80
  * landscape); the screen is cleared to black. spi1_init first: the display shares SPI1 with the W25Q64.
  */
 void lcd_init(void);
+
+/* Backlight level 1..9, 20 % to 100 % in steps of 10 %; the level is clamped to that range. */
+#define LCD_BACKLIGHT_DEFAULT   7u      /* 80 %, as the stock's bootloader sets it */
+void lcd_backlight(uint8_t level);
 
 /* The panel revision in the factory block as the stock application reads it (100 = "1.00"), 0 if it does not decode. */
 unsigned lcd_panel_rev(void);

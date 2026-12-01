@@ -47,7 +47,11 @@ const char *module_adapter_name(uint8_t cls);
 /* The module NTC, 0.1 deg C, from the mean code of PA3; 0 outside the stock's table. */
 int32_t module_ntc_dc(uint16_t code);
 
-/* The plate temperature, 0.1 deg C, from the mean code of PC5 and the NTC, by the subtype's line; 500.0 above 4000. */
+/*
+ * The plate temperature, 0.1 deg C, from the mean code of PC5 and the NTC, by the subtype's line; 500.0 above 4000.
+ * SETTING_TIP_OFFSET_DC is added to it, the open-thermocouple 500.0 aside, so the screen and the regulator read the
+ * same number.
+ */
 int32_t module_plate_dc(uint8_t subtype, uint16_t code, int32_t ntc_dc);
 
 #endif

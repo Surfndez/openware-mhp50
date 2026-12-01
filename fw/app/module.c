@@ -18,6 +18,7 @@
 #include "adc.h"
 #include "board.h"
 #include "log.h"
+#include "settings.h"
 
 #define PIN_OW              12              /* PB12 */
 
@@ -409,7 +410,8 @@ int32_t module_ntc_dc(uint16_t code)
     return (int32_t)(5u * (NTC_COUNT - 1u)) - 300;
 }
 
-/* plate_temp_read 0x0801C1EC and plate_tc_to_temp, in float as the stock. */
+/* plate_temp_read 0x0801C1EC and plate_tc_to_temp, in float as the stock, plus the tip offset of the settings (0.1 C,
+ * a term added to the result; the stock's TempCalib is a factor). Both the regulator and the screen read the plate here. */
 int32_t module_plate_dc(uint8_t subtype, uint16_t code, int32_t ntc_dc)
 {
     const struct tc_line *line = &tc_lines[subtype];
@@ -420,5 +422,5 @@ int32_t module_plate_dc(uint8_t subtype, uint16_t code, int32_t ntc_dc)
 
     int16_t tc_dc = (int16_t)(int32_t)(((float)((int32_t)code - line->off) * line->k + line->c) * 10.0f);
 
-    return (int16_t)((PLATE_CALIB_K * (tc_dc + ntc_dc)) / 1000);
+    return (int16_t)((PLATE_CALIB_K * (tc_dc + ntc_dc)) / 1000) + settings_get(SETTING_TIP_OFFSET_DC);
 }

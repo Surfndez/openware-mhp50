@@ -18,13 +18,12 @@
 #define PIN_RES             6               /* PD6: held high, the bootloader gives no reset pulse either */
 
 /*
- * TIM1 on PCLK2 = 96 MHz, /96 to 1 MHz, 50 counts a period: 20 kHz, and 40 of the 50 counts high: 80 %. The
- * bootloader's tim1_backlight_init 0x0800359C (PWM mode 1, no compare preload, auto-reload preload, MOE) and
- * backlight_set_pct(80).
+ * TIM1 on PCLK2 = 96 MHz, /96 to 1 MHz, 50 counts a period: 20 kHz, and a percent of brightness is half a count high.
+ * The bootloader's tim1_backlight_init 0x0800359C (PWM mode 1, no compare preload, auto-reload preload, MOE) and
+ * backlight_set_pct(80); level LCD_BACKLIGHT_DEFAULT is the same 80 %.
  */
 #define BACKLIGHT_PSC       95u
 #define BACKLIGHT_ARR       49u
-#define BACKLIGHT_CCR       40u
 
 #define ST_SWRESET          0x01u
 #define ST_SLPOUT           0x11u
@@ -83,6 +82,16 @@ static const uint8_t init_sequence[] = {
 static unsigned panel_rev;
 static uint8_t x_offset, y_offset;
 
+void lcd_backlight(uint8_t level)
+{
+    if (level < 1u) {
+        level = 1u;
+    } else if (level > 9u) {
+        level = 9u;
+    }
+    TIM1->CH1CVR = (20u + (level - 1u) * 10u) / 2u;     /* 20 .. 100 % of BACKLIGHT_ARR + 1 counts */
+}
+
 static void backlight_init(void)
 {
     RCC->APB2PCENR |= RCC_IOPAEN | RCC_TIM1EN;
@@ -90,13 +99,13 @@ static void backlight_init(void)
     RCC->APB2PRSTR &= ~RCC_TIM1RST;
     TIM1->PSC = BACKLIGHT_PSC;
     TIM1->ATRLR = BACKLIGHT_ARR;
-    TIM1->CH1CVR = BACKLIGHT_CCR;
     TIM1->CHCTLR1 = TIM_OC1M_2 | TIM_OC1M_1;            /* PWM mode 1: high while the counter is below CH1CVR */
     TIM1->CCER = TIM_CC1E;
     TIM1->BDTR = TIM_MOE;
     TIM1->SWEVGR = TIM_UG;
     TIM1->CTLR1 = TIM_ARPE | TIM_CEN;
     gpio_cfg(GPIOA, PIN_BACKLIGHT, GPIO_AF_PP);
+    lcd_backlight(LCD_BACKLIGHT_DEFAULT);
 }
 
 /* One XOR byte from a 16-bit key, the bootloader's obf_xor 0x08000EAE. */

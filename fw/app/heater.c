@@ -12,7 +12,8 @@
  *   - the duty holds the power to the input's limit (heater_calc_duty_limit 0x080164BC, plate_current_from_power
  *     0x0801DAB8, heater_set_pwm_percent 0x0801C39C), again after VIN has been sampled under load (plate_vin_sampling
  *     0x0801DC80, pwr_vin_peak_track 0x08016888, pwr_update_duty_limit 0x080168F8).
- * Only a plate from the DC jack heats, at the stock's default DC_PwrMax of 90 W: there is no USB-PD here. The stock's
+ * Only a plate from the DC jack heats, at the limit of the DC power setting (36..150 W, 90 W by default, as the
+ * stock's DC_PwrMax): there is no USB-PD here. The stock's
  * float arithmetic of the duty limit is in integers with the same truncations, except Vref = peak * 1.005 (see
  * heater_vin_sampling).
  *
@@ -27,6 +28,7 @@
 #include "adc.h"
 #include "board.h"
 #include "log.h"
+#include "settings.h"
 
 #define PIN_PWM             1               /* PB1, TIM3_CH4 */
 #define PIN_ENABLE          13              /* PB13 */
@@ -43,7 +45,6 @@
 #define TOGGLE_MS           10u
 
 #define VIN_SCALE           0x80E80u        /* mV = code * 0x80E80 >> 16, that is 3300 / 4096 * 10 */
-#define DC_POWER_W          90u             /* DC_PwrMax, the stock's default */
 #define VIN_SAMPLES         5u
 #define VIN_SAMPLE_MS       100u            /* a sample comes more than this long after the previous one */
 
@@ -146,7 +147,7 @@ static void set_duty_limit(uint32_t vref_mv)
     uint32_t pct = DUTY_NO_R_PCT;
 
     if (resistance != 0) {
-        uint32_t i_lim = (vref_mv != 0 ? DC_POWER_W * 100000u / vref_mv : 0u) & 0xFFFFu;
+        uint32_t i_lim = (vref_mv != 0 ? (uint32_t)settings_get(SETTING_DC_POWER_W) * 100000u / vref_mv : 0u) & 0xFFFFu;
         uint32_t i1 = (uint16_t)((i_lim * 10418u + 134000u) / 10000u);
         uint32_t i_full = vref_mv * 10u / resistance & 0xFFFFu;
 

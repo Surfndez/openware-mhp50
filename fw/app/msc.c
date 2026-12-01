@@ -21,6 +21,7 @@
  */
 
 #include "msc.h"
+#include "settings.h"
 #include "spi.h"
 #include "usb.h"
 
@@ -55,6 +56,7 @@
 #define SCSI_WRITE_10               0x2Au
 
 /* Sense keys and additional sense codes (the qualifier is always 0) */
+#define SENSE_NOT_READY             0x02u
 #define SENSE_MEDIUM_ERROR          0x03u
 #define SENSE_ILLEGAL_REQUEST       0x05u
 #define SENSE_DATA_PROTECT          0x07u
@@ -65,6 +67,7 @@
 #define ASC_INVALID_FIELD_IN_CDB    0x24u
 #define ASC_WRITE_PROTECTED         0x27u
 #define ASC_MEDIUM_MAY_HAVE_CHANGED 0x28u   /* "not ready to ready change, medium may have changed" */
+#define ASC_MEDIUM_NOT_PRESENT      0x3Au   /* "medium not present", the USB disk setting is off */
 
 #define INQUIRY_EVPD                0x01u
 #define REQUEST_SENSE_SIZE          18u
@@ -218,12 +221,16 @@ static enum direction blocks(const uint8_t *cb)
 /* Run the command block: fill reply[] or set up the blocks, return the direction of its data. */
 static enum direction scsi(const uint8_t *cb)
 {
-    /* Everything the host has cached of this volume is stale; reported once, on the first command after the
-     * firmware's write, as a removable medium reports a medium change. INQUIRY and REQUEST SENSE are left out: SPC
-     * has them answer whatever the state of the device, so neither may be failed for this and neither takes it. */
+    /* With the USB disk setting off every command but the two below says there is no medium. Everything the host has
+     * cached of this volume is stale after the firmware's write; reported once, on the first command after it, as a
+     * removable medium reports a medium change. INQUIRY and REQUEST SENSE are left out: SPC has them answer whatever
+     * the state of the device, so neither may be failed for this and neither takes it. */
     if (cb[0] != SCSI_REQUEST_SENSE && cb[0] != SCSI_INQUIRY) {
         sense_key = 0;
         sense_asc = 0;
+        if (settings_get(SETTING_USB_DISK) == 0) {
+            return fail(SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
+        }
         if (medium_changed) {
             medium_changed = false;
             return fail(SENSE_UNIT_ATTENTION, ASC_MEDIUM_MAY_HAVE_CHANGED);
