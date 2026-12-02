@@ -1,0 +1,673 @@
+/* The MHP50 module's own look (index.js links it while the module is mounted); the colours are the shell's (style.css). */
+
+/* ---- the main screen */
+
+.panel {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 6px;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.panel text {
+    font-family: ui-monospace, "Roboto Mono", "DejaVu Sans Mono", "Droid Sans Mono", Menlo, Consolas, monospace;
+    font-weight: 700;
+}
+
+.swiped {
+    margin-top: 8px;
+}
+
+.swiped .panel {
+    touch-action: pan-y;
+}
+
+.screens {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    margin: 6px 0 8px;
+}
+
+.screens .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #3a3a3a;
+}
+
+.screens .dot.on {
+    background: var(--cyan);
+}
+
+.screens .name {
+    margin-left: 8px;
+    font-size: 14px;
+    color: var(--cyan);
+}
+
+/* why the plate is not linked, or its last poll failed, under the panels */
+.problem {
+    margin: 6px 0 0;
+    font-size: 13px;
+    color: var(--muted);
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.problem:empty {
+    display: none;
+}
+
+.seg.tabs {
+    display: flex;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.seg.tabs button {
+    flex: 1;
+    height: 40px;
+}
+
+.setpoint {
+    display: grid;
+    grid-template-columns: 72px 1fr 72px;
+    align-items: center;
+    gap: 10px;
+    margin: 8px 0;
+}
+
+.setpoint .step {
+    height: 52px;
+    font-size: 32px;
+    line-height: 1;
+}
+
+.sp {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+.sp-label {
+    font-size: 13px;
+    color: var(--muted);
+}
+
+.sp-value {
+    font-size: 30px;
+    font-weight: 700;
+    color: var(--cyan);
+    font-variant-numeric: tabular-nums;
+}
+
+.presets {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.presets button {
+    height: 38px;
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--cyan);
+    font-variant-numeric: tabular-nums;
+}
+
+.presets button.on {
+    border-color: var(--cyan);
+}
+
+.files {
+    margin: 8px 0 10px;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.files button.file {
+    width: 100%;
+    height: 36px;
+    padding: 0 14px;
+    text-align: left;
+    font-size: 17px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.files button.file.on {
+    color: var(--cyan);
+    border-color: var(--cyan);
+    font-weight: 700;
+}
+
+.files .empty {
+    padding: 12px 0;
+    color: var(--muted);
+    text-align: center;
+}
+
+button.start {
+    width: 100%;
+    height: 56px;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 1px;
+    color: var(--yellow);
+    background: transparent;
+    border: 2px solid var(--yellow);
+    border-radius: 14px;
+}
+
+button.start.on {
+    color: var(--dark);
+    background: var(--yellow);
+}
+
+/* the plate's words for why it would not start, in place of START */
+button.start.blocked,
+button.start.blocked:disabled {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--text);
+    border-color: #444;
+    opacity: 1;
+}
+
+/* what the plate refused, in its own words */
+.notice {
+    margin: 8px 0 0;
+    min-height: 1.3em;
+    font-size: 15px;
+    color: #ff6a5a;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+/* ---- the settings page */
+
+.settings-page .notice {
+    margin: 0;
+    min-height: 0;
+}
+
+.settings-page .notice:not(:empty) {
+    padding: 8px 0;
+}
+
+.list li.head {
+    min-height: 40px;
+    padding-top: 14px;
+    font-size: 14px;
+    color: var(--muted);
+}
+
+/* ---- the header: a long title gives way to the buttons */
+
+header h1 {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+header .actions-head {
+    display: flex;
+    gap: 6px;
+}
+
+header .actions-head button {
+    padding: 0 12px;
+}
+
+/* ---- the programs page */
+
+.programs-page .notice {
+    margin: 0;
+    min-height: 0;
+}
+
+.programs-page .notice:not(:empty) {
+    padding: 8px 0;
+}
+
+.notice.ok {
+    color: var(--muted);
+}
+
+.list.programs li.program {
+    gap: 6px;
+    min-height: 64px;
+}
+
+.list.programs button.open {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 8px 4px;
+    text-align: left;
+    background: none;
+    border: none;
+}
+
+.list.programs .title {
+    max-width: 100%;
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--cyan);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.list.programs .sub {
+    max-width: 100%;
+    font-size: 13px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.list.programs .sub.bad {
+    color: #ff6a5a;
+}
+
+.list.programs button.small {
+    width: auto;
+    padding: 0 10px;
+    font-size: 15px;
+}
+
+.list.programs li.empty {
+    justify-content: center;
+    color: var(--muted);
+}
+
+.programs-page .disk {
+    margin: 12px 0 0;
+    font-size: 13px;
+    color: var(--muted);
+    text-align: center;
+}
+
+/* ---- the editor */
+
+.editor {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* what keeps the plate from running the program, over everything */
+.banner {
+    padding: 10px 12px;
+    border: 1px solid #ff6a5a;
+    border-radius: 10px;
+    background: #2a0d0a;
+}
+
+.banner[hidden] {
+    display: none;
+}
+
+.banner p {
+    margin: 0;
+}
+
+.banner-title {
+    font-weight: 700;
+    color: #ff8a7a;
+}
+
+.banner-detail {
+    margin-top: 2px !important;
+    font-size: 14px;
+    color: var(--text);
+}
+
+.banner ul {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    font-size: 14px;
+    color: #ffb4a8;
+}
+
+.editor .summary {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+}
+
+/* the fields of the program */
+.fields {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+}
+
+.field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 15px;
+    color: var(--muted);
+}
+
+.field.wide input {
+    flex: 1;
+    min-width: 0;
+}
+
+.field-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+}
+
+.field-note {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+}
+
+.field-note:empty {
+    display: none;
+}
+
+.field-errors p {
+    margin: 0;
+    font-size: 14px;
+    color: #ff6a5a;
+}
+
+.editor input.text,
+.editor input.num {
+    height: 40px;
+    box-sizing: border-box;
+    padding: 0 8px;
+    font: inherit;
+    font-size: 17px;
+    color: var(--cyan);
+    background: var(--button);
+    border: 1px solid #333;
+    border-radius: 8px;
+}
+
+.editor input.num {
+    width: auto;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.editor input:focus {
+    outline: none;
+    border-color: var(--cyan);
+}
+
+/* a word that changes at a tap: a mode or a unit */
+button.toggle {
+    height: 40px;
+    padding: 0 6px;
+    font-size: 17px;
+    color: var(--cyan);
+    background: none;
+    border: none;
+    border-radius: 0;
+    text-decoration: underline dotted;
+    text-underline-offset: 4px;
+}
+
+/* the cards */
+.cards {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.cards[hidden],
+.text-view[hidden] {
+    display: none;
+}
+
+.card {
+    padding: 6px 10px 10px;
+    background: #101010;
+    border: 1px solid #2c2c2c;
+    border-left: 4px solid #3a3a3a;
+    border-radius: 10px;
+}
+
+.card.ramp,
+.card.hold {
+    border-left-color: var(--yellow);
+}
+
+.card.wait {
+    border-left-color: var(--cyan);
+}
+
+.card.bad {
+    border-color: #ff6a5a;
+    border-left-color: #ff6a5a;
+}
+
+.card-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.card-head .line-no {
+    min-width: 22px;
+    font-size: 13px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.card-head .fill {
+    flex: 1;
+}
+
+.card-head button.icon {
+    width: 40px;
+    height: 36px;
+    padding: 0;
+    font-size: 18px;
+    line-height: 1;
+    background: none;
+    border: 1px solid #2c2c2c;
+}
+
+.card-head button.icon.del {
+    color: #ff8a7a;
+}
+
+.sentence {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    margin-top: 4px;
+    font-size: 17px;
+}
+
+.sentence .words {
+    color: var(--text);
+}
+
+.sentence input.swatch {
+    width: 44px;
+    height: 36px;
+    padding: 2px;
+    background: var(--button);
+    border: 1px solid #333;
+    border-radius: 8px;
+}
+
+.card .hint,
+.card .comment,
+.card .errors {
+    margin: 4px 0 0;
+    font-size: 13px;
+}
+
+.card .hint {
+    color: var(--muted);
+}
+
+.card .comment {
+    color: #6f6f6f;
+    font-style: italic;
+}
+
+.card .errors {
+    color: #ff6a5a;
+}
+
+.card .hint:empty,
+.card .comment:empty,
+.card .errors:empty {
+    display: none;
+}
+
+/* a line the editor keeps as it is written: a comment, a command it has no card for */
+.kept {
+    margin: 0;
+    padding: 0 4px;
+    font-family: ui-monospace, "Roboto Mono", "Droid Sans Mono", Menlo, monospace;
+    font-size: 13px;
+    color: #6f6f6f;
+    overflow-wrap: anywhere;
+}
+
+/* the steps a card can be followed by */
+.picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.picker[hidden] {
+    display: none;
+}
+
+.picker button {
+    height: 40px;
+    padding: 0 12px;
+    color: var(--cyan);
+}
+
+.picker button.cancel {
+    color: var(--muted);
+}
+
+.cards > .picker {
+    margin-top: 0;
+}
+
+button.add {
+    height: 44px;
+    color: var(--cyan);
+    border-style: dashed;
+}
+
+/* the text view: the line numbers beside the text, one line each, nothing wrapped */
+.text-view {
+    display: flex;
+    border: 1px solid #333;
+    border-radius: 8px;
+    background: #0c0c0c;
+    overflow: hidden;
+}
+
+.text-view .gutter {
+    display: flex;
+    flex-direction: column;
+    padding: 8px 6px;
+    font-family: ui-monospace, "Roboto Mono", "Droid Sans Mono", Menlo, monospace;
+    font-size: 14px;
+    line-height: 20px;
+    color: #5a5a5a;
+    text-align: right;
+    background: #131313;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.text-view .gutter span.bad {
+    color: #fff;
+    background: #b3261e;
+    border-radius: 3px;
+    padding: 0 3px;
+}
+
+.text-view textarea {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 8px;
+    font-family: ui-monospace, "Roboto Mono", "Droid Sans Mono", Menlo, monospace;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--text);
+    background: transparent;
+    border: none;
+    outline: none;
+    resize: none;
+    white-space: pre;
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+/* save and run, held at the bottom of the screen */
+.editor .actions {
+    position: sticky;
+    bottom: 0;
+    margin: 4px -12px 0;
+    padding: 6px 12px calc(10px + env(safe-area-inset-bottom));
+    background: #000;
+    border-top: 1px solid var(--line);
+}
+
+.editor .actions .notice {
+    margin: 0 0 6px;
+    min-height: 0;
+}
+
+.editor .actions .notice:empty {
+    display: none;
+}
+
+.editor .actions .buttons {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr;
+    gap: 8px;
+}
+
+.editor .actions button {
+    height: 50px;
+    font-size: 18px;
+    font-weight: 700;
+}
+
+.editor .actions button.run {
+    color: var(--dark);
+    background: var(--yellow);
+    border: none;
+}
