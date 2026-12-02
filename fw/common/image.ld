@@ -26,7 +26,7 @@ SECTIONS
         KEEP(*(.isr_vector))
         *(.text .text.*)
         *(.rodata .rodata.*)
-        /* The code and the constants of the WCH BLE library (vendor/wch/ble/, make BTLOG=1), built by Keil:
+        /* The code and the constants of the WCH BLE library (vendor/wch/ble/, the application), built by Keil:
          * one i.<function> section each, and one .constdata per object. */
         *(i.*)
         *(.constdata)
@@ -38,7 +38,7 @@ SECTIONS
         _sdata = .;
         *(.data .data.*)
         . = ALIGN(4);
-        /* The radio handlers of the BLE library and the application's wrappers around them (fw/app/ble_log.c):
+        /* The radio handlers of the BLE library and the application's wrappers around them (fw/app/ble_lib.c):
          * only the first 128 KB of this chip's flash read without wait states, and the application sits above
          * them, so this code runs from RAM, copied there with .data by fw/common/startup.c. */
         *(highcode)
@@ -57,8 +57,8 @@ SECTIONS
         _ebss = .;
     } > RAM
 
-    /* struct noinit first, at NOINIT_BASE, where tools/mhp50.py reads it; what a module keeps of its own
-     * beside it (fw/app/ble_log.c) comes after. */
+    /* struct noinit first, at NOINIT_BASE, where the loader and the application both find it; what a module keeps
+     * of its own beside it (fw/app/ble_log.c) comes after. */
     .noinit (NOLOAD) :
     {
         KEEP(*(.noinit))
@@ -74,7 +74,7 @@ SECTIONS
 }
 
 /* The SysTick, USB, TIM4 and radio vectors of an image that has no handler of its own; startup.c names them, an
- * image may define them (the radio ones: fw/app/ble_log.c of a BTLOG=1 build). */
+ * image may define them (the radio ones: fw/app/ble_lib.c of the application). */
 PROVIDE(SysTick_Handler = Default_Handler);
 PROVIDE(USB_LP_CAN1_RX0_IRQHandler = Default_Handler);
 PROVIDE(TIM4_IRQHandler = Default_Handler);

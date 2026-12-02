@@ -2,6 +2,9 @@
 #define PD_H
 
 #include <stdbool.h>
+#include <stdint.h>
+
+#include "pd_msg.h"
 
 /*
  * Blocking, once, at the start: the USB-C controller ET7301B (a FUSB302B clone) on a software I2C bus, PB6 = SCL,
@@ -33,5 +36,12 @@ void pd_hold(bool on);
  * against the tick and not against an interrupt able to preempt it.
  */
 bool pd_contract(uint32_t *mv, uint32_t *ma);
+
+/*
+ * The source's capabilities as its last Source_Capabilities gave them, PDO 1 first, into pdo; returns how many there
+ * are, 0 while none is known (no PD, or the source forgotten by a Soft_Reset that failed or a CC search). From the
+ * main loop, read with the tick masked as pd_contract() does.
+ */
+unsigned pd_source_caps(uint32_t pdo[PD_MAX_PDO]);
 
 #endif

@@ -1,8 +1,9 @@
 /*
  * The USB disk, as the stock application has it (docs/mhp50.md 1.9): one mass storage interface, class 08, subclass
  * 06 (SCSI), protocol 50 (Bulk-Only Transport), bulk EP2 IN and EP3 OUT of 64 bytes, LUN 0 only, 512 blocks of
- * 4096 bytes on the W25Q64 from W25Q_DISK_BASE. A command comes in a CBW on EP3, its data goes on EP2 (READ(10) and
- * the other replies) or comes on EP3 (WRITE(10)), and a CSW on EP2 ends it.
+ * 4096 bytes on the W25Q64 from W25Q_DISK_BASE; it is interface 2, after the two of the serial port of usb.c. A command
+ * comes in a CBW on EP3, its data goes on EP2 (READ(10) and the other replies) or comes on EP3 (WRITE(10)), and a CSW
+ * on EP2 ends it.
  *
  * The protocol runs inside usb_poll(), in the USB interrupt; the W25Q64 is read and written only by msc_work(), from
  * the main loop and board_idle(), because the display shares SPI1 and a block write takes tens of milliseconds.
@@ -75,9 +76,13 @@
 #define MODE_SENSE_6_SIZE           4u
 #define FORMATTED_MEDIA             0x02u   /* READ FORMAT CAPACITIES descriptor type */
 
+#define CONFIG_LEN          (9u + USB_CDC_DESCR_LEN + 23u)
+
+/* The serial port of usb.c, then the disk. */
 const uint8_t msc_config_descr[] = {
-    0x09, 0x02, 0x20, 0x00, 0x01, 0x01, 0x00, 0x80, 0x32,   /* 32 bytes, one interface, bus powered, 100 mA */
-    0x09, 0x04, 0x00, 0x00, 0x02, 0x08, 0x06, 0x50, 0x00,   /* interface 0, two endpoints, mass storage BOT */
+    0x09, 0x02, CONFIG_LEN, 0x00, USB_CDC_IFACES + 1u, 0x01, 0x00, 0x80, 0x32,  /* bus powered, 100 mA */
+    USB_CDC_DESCR,
+    0x09, 0x04, USB_IFACE_IMAGE, 0x00, 0x02, 0x08, 0x06, 0x50, 0x00,   /* two endpoints, mass storage BOT */
     0x07, 0x05, EP_IN, 0x02, PACKET_SIZE, 0x00, 0x00,       /* bulk IN, 64 bytes */
     0x07, 0x05, EP_OUT, 0x02, PACKET_SIZE, 0x00, 0x00,      /* bulk OUT, 64 bytes */
 };
@@ -85,7 +90,7 @@ const uint8_t msc_config_descr[] = {
 /* INQUIRY bytes 8-35: vendor (8), product (16), revision (4). */
 static const char inquiry_ids[] = "vvzvlad MHP50 disk      1.00";
 
-_Static_assert(sizeof msc_config_descr == 0x20u, "wTotalLength");
+_Static_assert(sizeof msc_config_descr == CONFIG_LEN, "wTotalLength");
 _Static_assert(sizeof inquiry_ids - 1u == INQUIRY_SIZE - 8u, "INQUIRY identification");
 
 enum stage {

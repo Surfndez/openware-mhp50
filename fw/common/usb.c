@@ -1,8 +1,9 @@
 /*
- * USB device: EP0, and the bulk endpoints 1-3 of a class interface when the image has one. usb_poll() handles what the
- * peripheral reports; the loader polls it, the application runs it from the USB interrupt. The peripheral is the
- * STM32F1-style USBD of the CH32F20x: the endpoint registers EPnR, the packet memory (PMA) with 16-bit words on 32-bit
- * addresses, WCH's EXTEN_CTR for the pull-up and the speed. EPnR serves endpoint number n.
+ * USB device: EP0, the serial port of both images (CDC ACM, its bytes the SCPI_USB pipe of scpi_core.h), and the bulk
+ * endpoints 2 and 3 of a class interface when the image has one. usb_poll() handles what the peripheral reports; the
+ * loader polls it, the application runs it from the USB interrupt. The peripheral is the STM32F1-style USBD of the
+ * CH32F20x: the endpoint registers EPnR, the packet memory (PMA) with 16-bit words on 32-bit addresses, WCH's
+ * EXTEN_CTR for the pull-up and the speed. EPnR serves endpoint number n, in one direction.
  *
  * EPnR (usb_regs.h of the WCH example): CTR_RX and CTR_TX are cleared by writing 0 and left alone by writing 1;
  * DTOG_RX, DTOG_TX and the two STAT fields flip when 1 is written; the type, the address and KIND are plain bits;
@@ -21,6 +22,7 @@
 #include "usb.h"
 #include "board.h"
 #include "mhp50.h"
+#include "scpi_core.h"
 
 #define EP0_SIZE            64u
 #define SETUP_SIZE          8u
@@ -51,7 +53,9 @@
 #define EPR_STAT_RX         0x3000u
 #define EPR_SETUP           0x0800u
 #define EPR_TYPE            0x0600u
+#define EPR_BULK            0x0000u
 #define EPR_CONTROL         0x0200u
+#define EPR_INTERRUPT       0x0600u
 #define EPR_KIND            0x0100u
 #define EPR_CTR_TX          0x0080u
 #define EPR_DTOG_TX         0x0040u
@@ -70,7 +74,8 @@
 
 /*
  * Packet memory: the buffer table at 0, 8 bytes per endpoint (ADDR_TX, COUNT_TX, ADDR_RX, COUNT_RX at 0, 2, 4, 6),
- * then 64-byte buffers: EP0 RX, EP0 TX, one for each bulk endpoint (offsets in bytes of PMA, 2 bytes per 32-bit word).
+ * then 64-byte buffers: EP0 RX, EP0 TX, one for each of the endpoints 1-5 (offsets in bytes of PMA, 2 bytes per 32-bit
+ * word).
  */
 #define PMA_TX_ADDR         0x80u
 #define PMA_RX_ADDR         0x40u
@@ -79,13 +84,17 @@
 #define PMA_RX_BTABLE_ADDR  0x04u
 #define PMA_RX_BTABLE_COUNT 0x06u
 #define PMA_BTABLE(n)       (8u * (n))
-#define PMA_EP_BUF(n)       (PMA_TX_ADDR + 0x40u * (n))     /* EP1 0xC0, EP2 0x100, EP3 0x140, below the 0x200 bytes */
+#define PMA_EP_BUF(n)       (PMA_TX_ADDR + 0x40u * (n))     /* EP1 0xC0 ... EP5 0x1C0, inside the 0x200 bytes */
 #define RX_COUNT_64_BYTES   0x8400u         /* BL_SIZE = 1 (32-byte blocks), NUM_BLOCK = 1: 64 bytes */
 #define RX_COUNT_MASK       0x03FFu
 
-#define EP_BULK_LAST        3u
+#define EP_LAST             5u
 #define EP_NUM_MASK         0x0Fu
 #define EP_DIR_IN           0x80u
+#define PMA_SIZE            0x200u
+#define CDC_PACKET          64u
+
+_Static_assert(PMA_EP_BUF(EP_LAST) + CDC_PACKET <= PMA_SIZE, "the endpoint buffers do not fit the packet memory");
 
 #define PMA_WORD(offset)    (*(volatile uint16_t *)(USBD_PMA + (uint32_t)(offset) * 2u))
 
@@ -93,15 +102,13 @@
 
 #define REQ_TYPE_STANDARD   0u
 #define REQ_TYPE_CLASS      1u
-#define REQ_TYPE_VENDOR     2u
 
 #define BM_DIR_IN           0x80u
 #define BM_RECIP_MASK       0x1Fu
 #define BM_RECIP_DEVICE     0x00u
 #define BM_RECIP_INTERFACE  0x01u
 #define BM_RECIP_ENDPOINT   0x02u
-#define BM_VENDOR_IN_DEVICE 0xC0u
-#define BM_VENDOR_OUT_DEVICE 0x40u
+#define BM_CLASS_OUT_IFACE  0x21u
 #define EP0_IN_ADDRESS      0x80u
 
 #define USB_GET_STATUS      0x00u
@@ -117,12 +124,20 @@
 
 #define FEATURE_ENDPOINT_HALT 0u
 
+/* The class requests of CDC ACM to its communication interface (0). */
+#define CDC_IFACE_COMM          0u
+#define CDC_SET_LINE_CODING     0x20u
+#define CDC_GET_LINE_CODING     0x21u
+#define CDC_SET_CONTROL_LINE    0x22u
+#define CDC_SEND_BREAK          0x23u
+#define CDC_LINE_CODING_SIZE    7u
+
 /* ---- Descriptors ---------------------------------------------------------- */
 
 static const uint8_t device_descr[] = {
     0x12, DESCR_DEVICE,
-    0x10, 0x01,                         /* bcdUSB 1.10 */
-    0x00, 0x00, 0x00,                   /* class defined by the interface */
+    0x00, 0x02,                         /* bcdUSB 2.00, full speed: an interface association needs it */
+    0xEF, 0x02, 0x01,                   /* functions in interface associations */
     EP0_SIZE,
     USB_VID & 0xFF, USB_VID >> 8,
     USB_PID & 0xFF, USB_PID >> 8,
@@ -131,10 +146,13 @@ static const uint8_t device_descr[] = {
     0x01,                               /* one configuration */
 };
 
+/* The serial port alone, the loader's. */
 static const uint8_t config_descr[] = {
-    0x09, DESCR_CONFIG, 0x12, 0x00, 0x01, 0x01, 0x00, 0x80, 0x32,   /* 18 bytes, bus powered, 100 mA */
-    0x09, 0x04, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00,           /* interface 0, no endpoints, vendor class */
+    0x09, DESCR_CONFIG, 9u + USB_CDC_DESCR_LEN, 0x00, USB_CDC_IFACES, 0x01, 0x00, 0x80, 0x32,  /* bus powered, 100 mA */
+    USB_CDC_DESCR,
 };
+
+_Static_assert(sizeof config_descr == 9u + USB_CDC_DESCR_LEN, "the length of the serial port's descriptors");
 
 static const uint8_t lang_descr[]    = {0x04, DESCR_STRING, 0x09, 0x04};
 static const uint8_t manuf_descr[]   = {0x10, DESCR_STRING,
@@ -146,11 +164,6 @@ static const uint8_t app_descr[]     = {0x14, DESCR_STRING,
                                         'M', 0, 'H', 0, 'P', 0, '5', 0, '0', 0, ' ', 0,
                                         'a', 0, 'p', 0, 'p', 0};
 
-/* Every reply goes out as one EP0 packet. */
-_Static_assert(sizeof device_descr < EP0_SIZE && sizeof config_descr < EP0_SIZE
-               && sizeof loader_descr < EP0_SIZE && sizeof app_descr < EP0_SIZE,
-               "a descriptor does not fit one EP0 packet");
-
 static const uint8_t zero_status[2];
 static const uint8_t halt_status[2] = {0x01, 0x00};
 
@@ -159,9 +172,8 @@ static const uint8_t halt_status[2] = {0x01, 0x00};
 enum ep0_state {
     EP0_IDLE,
     EP0_DATA_IN,                        /* the reply is on its way; the host's status OUT follows */
-    EP0_DATA_OUT,                       /* a vendor OUT request waits for its data packet */
+    EP0_DATA_OUT,                       /* SET_LINE_CODING waits for its data packet */
     EP0_STATUS_IN,                      /* a request without data: its zero-length status IN is on its way */
-    EP0_DEFERRED,                       /* a vendor IN request waits for usb_work(); EP0 NAKs */
 };
 
 static enum ep0_state ep0_state;
@@ -169,18 +181,23 @@ static uint8_t configuration;
 static bool address_pending;            /* SET_ADDRESS takes effect after its status stage */
 static uint8_t new_address;
 static uint8_t reply_buf[EP0_SIZE];
-static struct info info_reply;
-static const struct usb_config *usb_cfg;
-static struct usb_setup out_setup;      /* the request that waits in EP0_DATA_OUT */
-static bool reset_pending;              /* REQ_RESET takes effect after its status stage */
-static bool reset_to_loader;
-static uint32_t setup_count;            /* SETUPs so far: usb_work() answers only the request it took */
-static struct usb_setup deferred;       /* the request of EP0_DEFERRED */
-static uint8_t deferred_reply[EP0_SIZE];
 
 /* The reply being prepared by the request handlers. */
 static const uint8_t *reply;
 static uint16_t reply_len;
+
+/* The reply of an IN request going out in packets of EP0_SIZE. */
+static const uint8_t *ep0_data;
+static uint16_t ep0_left;
+static bool ep0_short;                  /* shorter than asked: a full last packet takes an empty one after it */
+static bool ep0_more;                   /* another packet follows the one in the buffer */
+
+/* 115200 baud, 8N1 until the host sets another; nothing here depends on it. */
+static uint8_t line_coding[CDC_LINE_CODING_SIZE] = { 0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08 };
+
+static bool serial_in_busy;             /* a packet of the serial port's IN endpoint is on its way */
+static bool serial_zlp;                 /* the last one was full: an empty one ends the reply if nothing follows */
+static bool serial_out_waits;           /* the OUT endpoint NAKs until the input has room for a packet */
 
 /* ---- Packet memory and endpoint registers --------------------------------- */
 
@@ -274,13 +291,13 @@ static bool ep_is_in(uint8_t ep)
     return (ep & EP_DIR_IN) != 0;
 }
 
-/* An endpoint address of an open bulk endpoint: its number is 1-3 and its direction is not disabled. */
+/* An endpoint address of an open endpoint: its number is 1-5 and its direction is not disabled. */
 static bool ep_is_open(uint16_t ep)
 {
     unsigned n = ep & EP_NUM_MASK;
     uint16_t epr;
 
-    if ((ep & ~(EP_DIR_IN | EP_NUM_MASK)) != 0 || n == 0 || n > EP_BULK_LAST) {
+    if ((ep & ~(EP_DIR_IN | EP_NUM_MASK)) != 0 || n == 0 || n > EP_LAST) {
         return false;
     }
     epr = (uint16_t)USBD_EPR(n);
@@ -294,10 +311,10 @@ static bool ep_is_halted(uint8_t ep)
     return ep_is_in(ep) ? (epr & EPR_STAT_TX) == STAT_TX_STALL : (epr & EPR_STAT_RX) == STAT_RX_STALL;
 }
 
-/* Every bulk endpoint disabled, its CTR flags cleared: the host deconfigured the device or reset the bus. */
+/* Every endpoint but EP0 disabled, its CTR flags cleared: the host deconfigured the device or reset the bus. */
 static void ep_close_all(void)
 {
-    for (unsigned n = 1; n <= EP_BULK_LAST; n++) {
+    for (unsigned n = 1; n <= EP_LAST; n++) {
         uint16_t epr;
 
         while ((epr = (uint16_t)USBD_EPR(n)) & (EPR_CTR_RX | EPR_STAT_RX | EPR_CTR_TX | EPR_STAT_TX)) {
@@ -320,11 +337,11 @@ static void ep_set_nak(uint8_t ep)
     }
 }
 
-void usb_ep_open(uint8_t ep)
+static void ep_open(uint8_t ep, uint16_t type)
 {
     unsigned n = ep & EP_NUM_MASK;
 
-    ep_set_plain(n, (uint16_t)n);                           /* bulk (type 0), address n */
+    ep_set_plain(n, (uint16_t)(type | n));                  /* the type, address n */
     if (ep_is_in(ep)) {
         PMA_WORD(PMA_BTABLE(n) + PMA_TX_BTABLE_ADDR) = PMA_EP_BUF(n);
         PMA_WORD(PMA_BTABLE(n) + PMA_TX_BTABLE_COUNT) = 0;
@@ -333,6 +350,11 @@ void usb_ep_open(uint8_t ep)
         PMA_WORD(PMA_BTABLE(n) + PMA_RX_BTABLE_COUNT) = RX_COUNT_64_BYTES;
     }
     ep_set_nak(ep);
+}
+
+void usb_ep_open(uint8_t ep)
+{
+    ep_open(ep, EPR_BULK);
 }
 
 void usb_ep_send(uint8_t ep, const uint8_t *data, uint16_t len)
@@ -384,75 +406,10 @@ static void set_reply(const uint8_t *data, uint16_t len, uint16_t requested)
     reply_len = len < requested ? len : requested;
 }
 
-/* Byte-wise volatile copy: the source is flash, option bytes or any other mapped memory. */
-static void read_memory(uint8_t *dst, uint32_t address, uint16_t len)
+/* The whole configuration descriptor of the image: its length and how many interfaces it has are in its header. */
+static const uint8_t *config(void)
 {
-    const volatile uint8_t *src = (const volatile uint8_t *)address;
-
-    for (uint16_t i = 0; i < len; i++) {
-        dst[i] = src[i];
-    }
-}
-
-static bool vendor_in_request(const struct usb_setup *s)
-{
-    uint32_t address = usb_setup_addr(s);
-
-    switch (s->bRequest) {
-    case REQ_INFO:
-        info_reply.magic[0] = 'M';
-        info_reply.magic[1] = 'H';
-        info_reply.magic[2] = '5';
-        info_reply.magic[3] = '0';
-        info_reply.mode = usb_cfg->mode;
-        info_reply.protocol = PROTOCOL_VERSION;
-        info_reply.app_base = APP_BASE;
-        info_reply.image_id = (uint32_t)vectors[VECTOR_ID_WORD];
-        set_reply((const uint8_t *)&info_reply, sizeof info_reply, s->wLength);
-        return true;
-    case REQ_READ:
-        read_memory(reply_buf, address, s->wLength);
-        set_reply(reply_buf, s->wLength, s->wLength);
-        return true;
-    }
-    if (usb_cfg->in_request != NULL) {
-        deferred = *s;
-        ep0_state = EP0_DEFERRED;
-        return true;
-    }
-    return false;
-}
-
-/* A vendor OUT request, with its data stage if it has one (data is NULL and len 0 otherwise). */
-static bool vendor_out_request(const struct usb_setup *s, const uint8_t *data, uint16_t len)
-{
-    if (s->bmRequestType != BM_VENDOR_OUT_DEVICE || s->wLength > EP0_SIZE) {
-        return false;
-    }
-    switch (s->bRequest) {
-    case REQ_CLEAR_FAULT:
-        if (len != 0 || s->wValue != 0 || s->wIndex != 0) {
-            return false;
-        }
-        noinit.fault.magic = 0;
-        return true;
-    case REQ_RESET:
-        if (len != 0 || (s->wValue != RESET_NORMAL && s->wValue != RESET_LOADER) || s->wIndex != 0) {
-            return false;
-        }
-        reset_to_loader = s->wValue == RESET_LOADER;
-        reset_pending = true;
-        return true;
-    }
-    return usb_cfg->out_request != NULL && usb_cfg->out_request(s, data, len);
-}
-
-static bool vendor_request(const struct usb_setup *s)
-{
-    if (s->bmRequestType == BM_VENDOR_IN_DEVICE && s->wLength <= EP0_SIZE) {
-        return vendor_in_request(s);
-    }
-    return vendor_out_request(s, NULL, 0);
+    return usb_config.config_descr != NULL ? usb_config.config_descr : config_descr;
 }
 
 static bool descriptor_request(const struct usb_setup *s)
@@ -462,12 +419,7 @@ static bool descriptor_request(const struct usb_setup *s)
         set_reply(device_descr, sizeof device_descr, s->wLength);
         return true;
     case DESCR_CONFIG:
-        if (usb_cfg->config_descr != NULL) {
-            set_reply(usb_cfg->config_descr, (uint16_t)(usb_cfg->config_descr[2] | usb_cfg->config_descr[3] << 8),
-                      s->wLength);
-        } else {
-            set_reply(config_descr, sizeof config_descr, s->wLength);
-        }
+        set_reply(config(), (uint16_t)(config()[2] | config()[3] << 8), s->wLength);
         return true;
     case DESCR_STRING:
         switch (s->wValue & 0xFF) {
@@ -478,7 +430,7 @@ static bool descriptor_request(const struct usb_setup *s)
             set_reply(manuf_descr, sizeof manuf_descr, s->wLength);
             return true;
         case 2:
-            if (usb_cfg->mode == MODE_LOADER) {
+            if (usb_config.mode == MODE_LOADER) {
                 set_reply(loader_descr, sizeof loader_descr, s->wLength);
             } else {
                 set_reply(app_descr, sizeof app_descr, s->wLength);
@@ -496,7 +448,7 @@ static bool status_request(const struct usb_setup *s)
     case BM_RECIP_DEVICE:
         break;
     case BM_RECIP_INTERFACE:
-        if (s->wIndex != 0) {
+        if (s->wIndex >= config()[4]) {
             return false;
         }
         break;
@@ -516,7 +468,10 @@ static bool status_request(const struct usb_setup *s)
     return true;
 }
 
-/* CLEAR_FEATURE(ENDPOINT_HALT): EP0 has nothing to clear, a bulk endpoint goes back to NAK and DATA0. */
+/*
+ * CLEAR_FEATURE(ENDPOINT_HALT): EP0 has nothing to clear; the serial port's endpoints, never halted, only go back to
+ * DATA0, keeping the packet they hold; an endpoint of the image's class goes back to NAK and DATA0.
+ */
 static bool clear_feature_request(const struct usb_setup *s)
 {
     if ((s->bmRequestType & (BM_DIR_IN | BM_RECIP_MASK)) != BM_RECIP_ENDPOINT || s->wValue != FEATURE_ENDPOINT_HALT
@@ -529,24 +484,117 @@ static bool clear_feature_request(const struct usb_setup *s)
     if (!ep_is_open(s->wIndex)) {
         return false;
     }
+    if (s->wIndex == USB_EP_NOTIFY || s->wIndex == USB_EP_SERIAL_OUT || s->wIndex == USB_EP_SERIAL_IN) {
+        ep_reset_toggle(s->wIndex & EP_NUM_MASK, ep_is_in((uint8_t)s->wIndex) ? EPR_DTOG_TX : EPR_DTOG_RX);
+        return true;
+    }
     ep_set_nak((uint8_t)s->wIndex);
-    if (usb_cfg->halt_cleared != NULL) {
-        usb_cfg->halt_cleared((uint8_t)s->wIndex);
+    if (usb_config.halt_cleared != NULL) {
+        usb_config.halt_cleared((uint8_t)s->wIndex);
     }
     return true;
 }
 
-/* A class request goes to the interface of the image's configuration, once the host has set it. */
+/*
+ * The requests of CDC ACM without a data stage from the host (SET_LINE_CODING has one, ep0_out() takes it): all of them
+ * succeed, since a host that gets a STALL may refuse to open the port (Windows).
+ */
+static bool cdc_request(const struct usb_setup *s)
+{
+    bool in = (s->bmRequestType & BM_DIR_IN) != 0;
+
+    switch (s->bRequest) {
+    case CDC_GET_LINE_CODING:
+        if (!in) {
+            return false;
+        }
+        set_reply(line_coding, sizeof line_coding, s->wLength);
+        return true;
+    case CDC_SET_CONTROL_LINE:
+    case CDC_SEND_BREAK:
+        return !in;
+    }
+    return false;
+}
+
+/* A class request goes to the serial port or to the image's interface, once the host has set the configuration. */
 static bool class_request(const struct usb_setup *s)
 {
     uint16_t len = 0;
 
-    if ((s->bmRequestType & BM_RECIP_MASK) != BM_RECIP_INTERFACE || s->wIndex != 0 || configuration == 0
-        || usb_cfg->class_request == NULL || !usb_cfg->class_request(s, reply_buf, &len) || len > s->wLength) {
+    if ((s->bmRequestType & BM_RECIP_MASK) != BM_RECIP_INTERFACE || configuration == 0) {
+        return false;
+    }
+    if (s->wIndex == CDC_IFACE_COMM) {
+        return cdc_request(s);
+    }
+    if (s->wIndex != USB_IFACE_IMAGE || usb_config.class_request == NULL
+        || !usb_config.class_request(s, reply_buf, &len) || len > s->wLength) {
         return false;
     }
     set_reply(reply_buf, len, s->wLength);
     return true;
+}
+
+/* The serial port's IN endpoint takes the next packet of the output, or the empty one after a full packet; or idles. */
+static void serial_send(void)
+{
+    uint8_t packet[CDC_PACKET];
+    unsigned n = scpi_tx(SCPI_USB, packet, sizeof packet);
+
+    if (n == 0 && !serial_zlp) {
+        serial_in_busy = false;
+        return;
+    }
+    usb_ep_send(USB_EP_SERIAL_IN, packet, (uint16_t)n);
+    serial_zlp = n == CDC_PACKET;
+    serial_in_busy = true;
+}
+
+/* The serial port's OUT endpoint takes the next packet when the input has room for a whole one, else it waits. */
+static void serial_receive(void)
+{
+    serial_out_waits = scpi_rx_room(SCPI_USB) < CDC_PACKET;
+    if (!serial_out_waits) {
+        usb_ep_receive(USB_EP_SERIAL_OUT);
+    }
+}
+
+/* A packet came in: the input had room for it when the endpoint took it. */
+static void serial_received(void)
+{
+    uint8_t packet[CDC_PACKET];
+
+    scpi_rx(SCPI_USB, packet, usb_ep_read(USB_EP_SERIAL_OUT, packet));
+    serial_receive();
+}
+
+/* SET_CONFIGURATION 1: a host that sets it is a new one (a plug, a bus reset, a computer rebooted), so what the last
+ * one left in the pipe is not for it. */
+static void serial_start(void)
+{
+    ep_open(USB_EP_NOTIFY, EPR_INTERRUPT);
+    ep_open(USB_EP_SERIAL_OUT, EPR_BULK);
+    ep_open(USB_EP_SERIAL_IN, EPR_BULK);
+    serial_in_busy = false;
+    serial_zlp = false;
+    scpi_reset(SCPI_USB);
+    serial_receive();
+}
+
+void usb_serial_poll(void)
+{
+    uint32_t lock = usb_lock();
+
+    if (configuration != 0) {
+        if (!serial_in_busy) {
+            serial_send();
+        }
+        if (serial_out_waits) {
+            serial_receive();
+        }
+    }
+    usb_unlock(lock);
 }
 
 static bool standard_request(const struct usb_setup *s)
@@ -580,8 +628,11 @@ static bool standard_request(const struct usb_setup *s)
         }
         configuration = (uint8_t)s->wValue;
         ep_close_all();
-        if (configuration != 0 && usb_cfg->configured != NULL) {
-            usb_cfg->configured();
+        if (configuration != 0) {
+            serial_start();
+            if (usb_config.configured != NULL) {
+                usb_config.configured();
+            }
         }
         return true;
     }
@@ -596,12 +647,26 @@ static void ep0_stall(void)
     ep0_set_status(STAT_RX_STALL, STAT_TX_STALL);
 }
 
+/* The next packet of the reply into EP0's IN buffer. */
+static void ep0_send(void)
+{
+    uint16_t n = ep0_left < EP0_SIZE ? ep0_left : EP0_SIZE;
+
+    pma_write(PMA_TX_ADDR, ep0_data, n);
+    PMA_WORD(PMA_TX_BTABLE_COUNT) = n;
+    ep0_data += n;
+    ep0_left -= n;
+    ep0_more = ep0_left != 0 || (n == EP0_SIZE && ep0_short);
+}
+
 /* The reply set by the handlers goes out in the data stage of an IN request; any other request gets its status IN. */
 static void ep0_answer(const struct usb_setup *s)
 {
     if ((s->bmRequestType & BM_DIR_IN) && s->wLength != 0) {
-        pma_write(PMA_TX_ADDR, reply, reply_len);
-        PMA_WORD(PMA_TX_BTABLE_COUNT) = reply_len;
+        ep0_data = reply;
+        ep0_left = reply_len;
+        ep0_short = reply_len < s->wLength;
+        ep0_send();
         ep0_state = EP0_DATA_IN;
     } else {
         PMA_WORD(PMA_TX_BTABLE_COUNT) = 0;
@@ -617,7 +682,6 @@ static void ep0_setup(void)
     unsigned type;
     bool ok;
 
-    setup_count++;
     ep0_state = EP0_IDLE;
     ep0_set_status(STAT_RX_NAK, STAT_TX_NAK);
     if ((PMA_WORD(PMA_RX_BTABLE_COUNT) & RX_COUNT_MASK) != sizeof raw) {
@@ -634,16 +698,15 @@ static void ep0_setup(void)
     reply = NULL;
     reply_len = 0;
     address_pending = false;
-    reset_pending = false;
     type = (s.bmRequestType >> 5) & 3u;
 
-    /* The data stage of a vendor OUT request is one packet; the request runs once the data is in. */
+    /* The only request with a data stage from the host is SET_LINE_CODING: one packet, taken by ep0_out(). */
     if (!(s.bmRequestType & BM_DIR_IN) && s.wLength != 0) {
-        if (type != REQ_TYPE_VENDOR || s.wLength > EP0_SIZE) {
+        if (s.bmRequestType != BM_CLASS_OUT_IFACE || s.bRequest != CDC_SET_LINE_CODING || s.wIndex != CDC_IFACE_COMM
+            || s.wLength != CDC_LINE_CODING_SIZE || configuration == 0) {
             ep0_stall();
             return;
         }
-        out_setup = s;
         ep0_state = EP0_DATA_OUT;
         ep0_set_status(STAT_RX_VALID, STAT_TX_NAK);
         return;
@@ -655,40 +718,27 @@ static void ep0_setup(void)
     case REQ_TYPE_CLASS:
         ok = class_request(&s);
         break;
-    case REQ_TYPE_VENDOR:
-        ok = vendor_request(&s);
-        break;
     default:
         ok = false;
         break;
     }
     if (!ok) {
         address_pending = false;
-        reset_pending = false;
         ep0_stall();
         return;
     }
-    if (ep0_state != EP0_DEFERRED) {
-        ep0_answer(&s);
-    }
+    ep0_answer(&s);
 }
 
-/* An OUT packet that is not a SETUP: the data of a control write, or the status stage of a control read. */
+/* An OUT packet that is not a SETUP: the line coding of SET_LINE_CODING, or the status stage of a control read. */
 static void ep0_out(void)
 {
     if (ep0_state == EP0_DATA_OUT) {
-        uint8_t data[EP0_SIZE];
-        uint16_t len = PMA_WORD(PMA_RX_BTABLE_COUNT) & RX_COUNT_MASK;
-
-        if (len != out_setup.wLength) {
+        if ((PMA_WORD(PMA_RX_BTABLE_COUNT) & RX_COUNT_MASK) != sizeof line_coding) {
             ep0_stall();
             return;
         }
-        pma_read(PMA_RX_ADDR, data, len);
-        if (!vendor_out_request(&out_setup, data, len)) {
-            ep0_stall();
-            return;
-        }
+        pma_read(PMA_RX_ADDR, line_coding, sizeof line_coding);
         PMA_WORD(PMA_TX_BTABLE_COUNT) = 0;
         ep0_state = EP0_STATUS_IN;
         ep0_set_status(STAT_RX_VALID, STAT_TX_VALID);
@@ -703,13 +753,15 @@ static void ep0_out(void)
 /* The host took the packet in the EP0 IN buffer. */
 static void ep0_in_done(void)
 {
+    if (ep0_state == EP0_DATA_IN && ep0_more) {
+        ep0_send();
+        ep0_set_status(STAT_RX_VALID, STAT_TX_VALID);
+        return;
+    }
     if (ep0_state == EP0_STATUS_IN) {
         if (address_pending) {
             USBD_DADDR = DADDR_EF | new_address;
             address_pending = false;
-        }
-        if (reset_pending) {
-            board_reset(reset_to_loader);
         }
         ep0_state = EP0_IDLE;
     }
@@ -732,7 +784,6 @@ static void usb_bus_reset(void)
     ep0_state = EP0_IDLE;
     configuration = 0;
     address_pending = false;
-    reset_pending = false;
 }
 
 void usb_poll(void)
@@ -770,16 +821,25 @@ void usb_poll(void)
         }
     }
 
-    /* Only the class callbacks open these endpoints (usb_ep_open), so a transaction on one has its transfer_done. */
-    for (unsigned n = 1; n <= EP_BULK_LAST; n++) {
+    /* The serial port's endpoints are this file's; the image's class opens the others (usb_ep_open), so a transaction
+     * on one has its transfer_done. The notification endpoint never sends. */
+    for (unsigned n = 1; n <= EP_LAST; n++) {
         epr = (uint16_t)USBD_EPR(n);
         if (epr & EPR_CTR_TX) {
             ep_clear_ctr_tx(n);
-            usb_cfg->transfer_done((uint8_t)(n | EP_DIR_IN));
+            if ((n | EP_DIR_IN) == USB_EP_SERIAL_IN) {
+                serial_send();
+            } else {
+                usb_config.transfer_done((uint8_t)(n | EP_DIR_IN));
+            }
         }
         if (epr & EPR_CTR_RX) {
             ep_clear_ctr_rx(n);
-            usb_cfg->transfer_done((uint8_t)n);
+            if (n == USB_EP_SERIAL_OUT) {
+                serial_received();
+            } else {
+                usb_config.transfer_done((uint8_t)n);
+            }
         }
     }
 }
@@ -803,39 +863,8 @@ void usb_unlock(uint32_t lock)
     __asm volatile ("msr primask, %0" : : "r" (lock) : "memory");
 }
 
-void usb_work(void)
+void usb_init(void)
 {
-    struct usb_setup s;
-    uint32_t count, lock;
-    uint16_t len = 0;
-    bool ok;
-
-    lock = usb_lock();
-    ok = ep0_state == EP0_DEFERRED;
-    s = deferred;
-    count = setup_count;
-    usb_unlock(lock);
-    if (!ok) {
-        return;
-    }
-    ok = usb_cfg->in_request(&s, deferred_reply, &len) && len <= s.wLength;
-
-    /* The host may have given up on the request meanwhile, or reset the bus: then the reply is dropped. */
-    lock = usb_lock();
-    if (ep0_state == EP0_DEFERRED && setup_count == count) {
-        if (ok) {
-            set_reply(deferred_reply, len, s.wLength);
-            ep0_answer(&s);
-        } else {
-            ep0_stall();
-        }
-    }
-    usb_unlock(lock);
-}
-
-void usb_init(const struct usb_config *config)
-{
-    usb_cfg = config;
     RCC->CFGR0 = (RCC->CFGR0 & ~(3u << 22)) | (1u << 22);   /* USB clock: PLL / 2 = 48 MHz */
     RCC->APB1PCENR |= RCC_USBEN;
     RCC->APB2PCENR |= RCC_IOPAEN;

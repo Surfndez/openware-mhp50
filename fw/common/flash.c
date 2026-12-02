@@ -13,9 +13,9 @@
  */
 #define FLASH_ERASED_WORD   0xE339E339u
 
-bool flash_writable(uint32_t addr, uint32_t len)
+static bool flash_writable(uint32_t addr, uint32_t len)
 {
-    return addr >= APP_BASE && addr < APP_END && len <= APP_END - addr;
+    return addr >= LOADER_BASE && addr < APP_END && len <= APP_END - addr;
 }
 
 /* The controller and its fast mode (needed for the 256-byte erase) are unlocked for one operation only. */

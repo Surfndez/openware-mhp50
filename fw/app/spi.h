@@ -12,6 +12,8 @@ void spi1_init(void);
 /* One byte out and one in; returns when the byte is through, so the caller may raise a chip select right after. */
 uint8_t spi1_xfer(uint8_t out);
 
+#define W25Q_SIZE           0x800000u       /* the whole W25Q64, 8 MiB */
+
 /*
  * The USB disk: the stock application's FAT volume MHP50_APP, 512 blocks of 4 KB from 0x400000 (docs/mhp50.md 1.9).
  * Only these addresses are ever erased or programmed: below them is the Miniware bootloader's DFU disk
@@ -27,7 +29,7 @@ uint8_t spi1_xfer(uint8_t out);
  * The W25Q64 calls below and the display (lcd.c) share SPI1 without a lock: every call raises its chip select before
  * it returns and none of them calls board_idle() while its chip select is low, so a transfer of one never starts
  * inside a transfer of the other.
- * The USB interrupt does not use them: usb_work() and msc_work() do, outside it.
+ * The USB interrupt does not use them: msc_work() and the main loop do, outside it.
  */
 
 /* W25Q64 read command 0x03 at a 24-bit address into dst. */

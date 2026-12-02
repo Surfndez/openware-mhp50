@@ -995,3 +995,17 @@ bool pd_contract(uint32_t *mv, uint32_t *ma)
     __asm volatile ("msr primask, %0" : : "r" (primask) : "memory");
     return live;
 }
+
+unsigned pd_source_caps(uint32_t pdo[PD_MAX_PDO])
+{
+    uint32_t primask;
+    unsigned n;
+
+    __asm volatile ("mrs %0, primask\n\tcpsid i" : "=r" (primask) : : "memory");
+    n = caps_count;
+    for (unsigned i = 0; i < n; i++) {
+        pdo[i] = caps[i];
+    }
+    __asm volatile ("msr primask, %0" : : "r" (primask) : "memory");
+    return n;
+}

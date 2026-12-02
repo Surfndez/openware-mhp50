@@ -3,14 +3,18 @@
  * writes the same blocks through msc.c. FatFs keeps sectors of the volume in its buffer, so every scan mounts anew.
  * Nothing here calls board_idle(): a scan runs from start to end between two msc_work() calls.
  *
- * The application writes the volume itself for three things, each of them with the heater off. Two go through FatFs:
- * making room for the log of a run before the run starts (disk_runlog_alloc, cut down again by disk_runlog_trim once
- * the run is over; runlog.c then writes those bytes itself, without FatFs) and storing a file uploaded over USB
- * (disk_put_*). The third, disk_format(), does not: it programs the boot sector, the FAT and the root directory of an
- * empty volume as raw pages, so that emptying the disk needs no more of FatFs than reading it does. Each of the three
- * ends in msc_medium_changed(), which has the host throw away the FAT and the root directory it has cached and read
- * them again; a host that keeps the volume mounted across a run can still put its stale copy back when it unmounts,
- * and the cure for that is a format (docs/SPEC.md 1).
+ * The application writes the volume itself, always with the heater off. Through FatFs: making room for the log of a
+ * run before the run starts (disk_runlog_alloc, cut down again by disk_runlog_trim once the run is over; runlog.c then
+ * writes those bytes itself, without FatFs), and the files the command channel writes and deletes (disk_put_*,
+ * disk_delete). Not through it: disk_format() programs the boot sector, the FAT and the root directory of an empty
+ * volume as raw pages, so that emptying the disk needs no more of FatFs than reading it does. Each of them ends in
+ * msc_medium_changed(), which has the host throw away the FAT and the root directory it has cached and read them
+ * again; a host that keeps the volume mounted across a run can still put its stale copy back when it unmounts, and
+ * the cure for that is a format (docs/SPEC.md 1).
+ *
+ * The command channel also reads the volume across passes of the main loop (disk_open_file, disk_open_dir), while
+ * everything here mounts it anew; the streams below find out from FatFs that their file or directory is gone with
+ * the old mount and open it again.
  */
 
 #include "disk.h"
@@ -18,21 +22,18 @@
 #include "ff.h"
 #include "diskio.h"
 #include "log.h"
-#include "mhp50.h"
 #include "msc.h"
 #include "profile.h"
 #include "spi.h"
-#include "usb.h"
 
 #define RUNLOG_NAME     "RUNLOG.TXT"        /* not ".gcode": disk_scan() would take it for a profile */
-
-_Static_assert(PUT_MAX_SIZE == PROFILE_MAX_TEXT, "an uploaded file is as long as a profile may be");
 
 static FATFS fs;
 static char text[PROFILE_MAX_TEXT];
 static struct profile prof;
 static struct disk_file files[DISK_MAX_FILES];
 static unsigned n_files;
+static uint32_t writes;                     /* disk_writes() */
 
 /* ---- The disk I/O layer of FatFs: one drive, always ready ---------------------- */
 
@@ -130,12 +131,18 @@ static void copy_text(char *dst, unsigned size, const char *src)
     dst[i] = '\0';
 }
 
+/* The 8.3 name of a file as FatFs lists it, which opens it whatever its long name is. */
+static const char *short_name(const FILINFO *info)
+{
+    return info->altname[0] != '\0' ? info->altname : info->fname;
+}
+
 static void keep_file(const FILINFO *info, bool valid, const struct profile *p)
 {
     struct disk_file *f = &files[n_files++];
 
     copy_text(f->name, sizeof f->name, info->fname);
-    copy_text(f->open_name, sizeof f->open_name, info->altname[0] != '\0' ? info->altname : info->fname);
+    copy_text(f->open_name, sizeof f->open_name, short_name(info));
     f->valid = valid;
     f->err_line = valid ? 0 : p->err_line;
     copy_text(f->title, sizeof f->title, valid ? p->name : "");
@@ -324,116 +331,113 @@ bool disk_runlog_trim(uint32_t size)
     return true;
 }
 
-/* ---- A file uploaded over USB ----------------------------------------------------- */
+/* ---- The command channel's files ---------------------------------------------------- */
 
-/* The requests come in the USB interrupt, the writing in disk_put_work(); the state says whose the buffer is. */
-enum put_state {
-    PUT_IDLE,                               /* nothing staged */
-    PUT_NAMED,                              /* a name is in, the data may come */
-    PUT_READY,                              /* the length is in: disk_put_work() writes the file */
-    PUT_WRITING,                            /* disk_put_work() has the buffer */
-};
-
-static struct {
-    char     name[PUT_MAX_NAME + 1u];
-    uint32_t filled;                        /* bytes of data[] this upload has sent: the end of the file at most */
-    uint32_t len;
-    uint8_t  data[PUT_MAX_SIZE];
-} put;
-static volatile enum put_state put_state;
-
-/* A name for the root directory of the volume: printable ASCII, no path and none of what FAT forbids. */
-static bool name_ok(const uint8_t *name, unsigned len)
+/* What a FatFs result means to the channel; what is neither a missing file nor a bad name is logged. */
+static enum disk_result result_of(FRESULT r, const char *what)
 {
-    static const char forbidden[] = "/\\:*?\"<>|";
+    switch (r) {
+    case FR_OK:
+        return DISK_OK;
+    case FR_NO_FILE:
+    case FR_NO_PATH:
+        return DISK_NO_FILE;
+    case FR_INVALID_NAME:
+        return DISK_BAD_NAME;
+    default:
+        log_printf("disk: %s, FatFs error %u\n", what, r);
+        return DISK_ERROR;
+    }
+}
 
-    if (len == 0 || len > PUT_MAX_NAME) {
+/* A name that stays in the root directory: not empty, no path and no drive. FatFs judges the rest of it. */
+static bool root_name(const char *name)
+{
+    if (name[0] == '\0') {
         return false;
     }
-    for (unsigned i = 0; i < len; i++) {
-        if (name[i] < ' ' || name[i] > '~') {
+    for (; *name != '\0'; name++) {
+        if (*name == '/' || *name == '\\' || *name == ':') {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The file of this name, with the volume mounted anew: FR_NO_FILE for a directory, which the channel does not read,
+ * write or delete. */
+static FRESULT stat_file(const char *name, FILINFO *info)
+{
+    FRESULT r = f_mount(&fs, "", 1);
+
+    if (r == FR_OK) {
+        r = f_stat(name, info);
+    }
+    if (r == FR_OK && (info->fattrib & AM_DIR) != 0) {
+        r = FR_NO_FILE;
+    }
+    return r;
+}
+
+/* The two names are the same string. */
+static bool same_name(const char *a, const char *b)
+{
+    while (*a == *b && *a != '\0') {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+static struct {
+    char     name[DISK_PUT_MAX_NAME + 1u];
+    uint32_t len;
+    uint8_t  data[DISK_PUT_MAX_SIZE];
+} put;
+
+/* A name for a file written into the root directory: printable ASCII, and none of what FAT forbids. */
+static bool put_name_ok(const char *name)
+{
+    static const char forbidden[] = "/\\:*?\"<>|";
+    unsigned len = 0;
+
+    for (; name[len] != '\0'; len++) {
+        if (name[len] < ' ' || name[len] > '~') {
             return false;
         }
         for (unsigned k = 0; k < sizeof forbidden - 1u; k++) {
-            if (name[i] == (uint8_t)forbidden[k]) {
+            if (name[len] == forbidden[k]) {
                 return false;
             }
         }
     }
-    return true;
+    return len != 0 && len <= DISK_PUT_MAX_NAME;
 }
 
-bool disk_put_begin(const uint8_t *name, unsigned len)
+bool disk_put_begin(const char *name)
 {
-    if (put_state == PUT_WRITING || !name_ok(name, len)) {
+    if (!put_name_ok(name)) {
         return false;
     }
-    put_state = PUT_IDLE;
-    for (unsigned i = 0; i < len; i++) {
-        put.name[i] = (char)name[i];
-    }
-    put.name[len] = '\0';
+    copy_text(put.name, sizeof put.name, name);
     put.len = 0;
-    put.filled = 0;
-    put_state = PUT_NAMED;
     return true;
 }
 
-bool disk_put_data(uint32_t offset, const uint8_t *data, unsigned len)
+void disk_put_data(const uint8_t *data, unsigned len)
 {
-    if (put_state != PUT_NAMED || offset > PUT_MAX_SIZE || len > PUT_MAX_SIZE - offset) {
-        return false;
+    for (unsigned i = 0; i < len && put.len < DISK_PUT_MAX_SIZE; i++) {
+        put.data[put.len++] = data[i];
     }
-    for (unsigned i = 0; i < len; i++) {
-        put.data[offset + i] = data[i];
-    }
-    if (len != 0u && offset + len > put.filled) {   /* an empty chunk fills nothing: it must not raise the mark */
-        put.filled = offset + len;
-    }
-    return true;
 }
 
-bool disk_put_end(uint32_t len)
-{
-    /* No further than this upload has sent: the buffer is not cleared between uploads, so a longer file would end
-     * in whatever the one before it left there. */
-    if (put_state != PUT_NAMED || len > put.filled) {
-        return false;
-    }
-    put.len = len;
-    put_state = PUT_READY;
-    return true;
-}
-
-bool disk_put_drop(void)
-{
-    uint32_t lock = usb_lock();
-    bool     had = put_state == PUT_NAMED || put_state == PUT_READY;
-
-    /* PUT_WRITING is not ours to touch, and cannot be here: disk_put_work() holds it only inside its own call. */
-    if (had) {
-        put_state = PUT_IDLE;
-    }
-    usb_unlock(lock);
-    return had;
-}
-
-bool disk_put_work(void)
+bool disk_put_end(void)
 {
     UINT done = 0;
-    uint32_t lock;
     FRESULT r;
     FIL f;
 
-    /* Taking the buffer over, with the interrupt held off, as msc_work() takes its own job over: a REQ_PUT_BEGIN
-     * in between would otherwise replace the name and the length of the file being written here. */
-    lock = usb_lock();
-    if (put_state != PUT_READY) {
-        usb_unlock(lock);
-        return false;
-    }
-    put_state = PUT_WRITING;
-    usb_unlock(lock);
+    writes++;
     r = f_mount(&fs, "", 1);
     if (r == FR_OK) {
         r = f_open(&f, put.name, FA_WRITE | FA_CREATE_ALWAYS);
@@ -445,13 +449,167 @@ bool disk_put_work(void)
         }
         r = close_file(&f, r);
     }
-    put_state = PUT_IDLE;
     if (r != FR_OK) {
         log_printf("put: %s, %lu B, error %u\n", put.name, (unsigned long)put.len, r);
         return false;
     }
     log_printf("put: %s, %lu B written\n", put.name, (unsigned long)put.len);
     return true;
+}
+
+enum disk_result disk_delete(const char *name)
+{
+    FILINFO info;
+    FRESULT r;
+
+    if (!root_name(name)) {
+        return DISK_BAD_NAME;
+    }
+    r = stat_file(name, &info);
+    if (r == FR_OK) {
+        writes++;
+        r = f_unlink(name);
+    }
+    if (r == FR_OK) {
+        log_printf("delete: %s\n", name);
+    }
+    return result_of(r, "delete");
+}
+
+uint32_t disk_writes(void)
+{
+    return writes;
+}
+
+enum disk_result disk_find(const char *name, unsigned *index)
+{
+    char sfn[sizeof files[0].open_name];
+    FILINFO info;
+    FRESULT r;
+
+    if (!root_name(name)) {
+        return DISK_BAD_NAME;
+    }
+    r = stat_file(name, &info);
+    if (r != FR_OK) {
+        return result_of(r, "find");
+    }
+    copy_text(sfn, sizeof sfn, short_name(&info));
+    for (unsigned i = 0; i < n_files; i++) {
+        if (same_name(files[i].open_name, sfn)) {
+            *index = i;
+            return DISK_OK;
+        }
+    }
+    return DISK_NO_FILE;
+}
+
+/* ---- Reads carried across passes ---------------------------------------------------- */
+
+static struct {
+    union {
+        FIL file;
+        DIR dir;
+    };
+    char sfn[sizeof files[0].open_name];    /* the file: opens it again */
+    uint32_t pos;                           /* the file: bytes read; the directory: entries read, of every kind */
+} streams[DISK_STREAMS];
+
+enum disk_result disk_open_file(unsigned stream, const char *name, uint32_t *size)
+{
+    FILINFO info;
+    FRESULT r;
+
+    if (!root_name(name)) {
+        return DISK_BAD_NAME;
+    }
+    r = stat_file(name, &info);
+    if (r == FR_OK) {
+        copy_text(streams[stream].sfn, sizeof streams[stream].sfn, short_name(&info));
+        streams[stream].pos = 0;
+        r = f_open(&streams[stream].file, streams[stream].sfn, FA_READ);
+    }
+    if (r == FR_OK) {
+        *size = (uint32_t)f_size(&streams[stream].file);
+    }
+    return result_of(r, "open");
+}
+
+unsigned disk_read_file(unsigned stream, uint8_t *dst, unsigned len)
+{
+    FIL *f = &streams[stream].file;
+    UINT got = 0;
+    FRESULT r = f_read(f, dst, len, &got);
+
+    /* The volume was mounted again since the last piece: the file is opened anew. A file that has grown shorter
+     * meanwhile stops the seek at its end, and the read comes back short. */
+    if (r == FR_INVALID_OBJECT) {
+        r = f_open(f, streams[stream].sfn, FA_READ);
+        if (r == FR_OK) {
+            r = f_lseek(f, streams[stream].pos);
+        }
+        if (r == FR_OK) {
+            r = f_read(f, dst, len, &got);
+        }
+    }
+    if (r != FR_OK) {
+        log_printf("disk: read of %s, FatFs error %u\n", streams[stream].sfn, r);
+        return 0;
+    }
+    streams[stream].pos += got;
+    return got;
+}
+
+enum disk_result disk_open_dir(unsigned stream, uint32_t *used, uint32_t *free)
+{
+    FATFS *mounted;
+    DWORD clusters;
+    FRESULT r = f_mount(&fs, "", 1);
+
+    if (r == FR_OK) {
+        r = f_getfree("", &clusters, &mounted);
+    }
+    if (r == FR_OK) {
+        uint32_t cluster_bytes = (uint32_t)fs.csize * FF_MAX_SS;
+
+        *free = clusters * cluster_bytes;
+        *used = (fs.n_fatent - 2u - clusters) * cluster_bytes;
+        streams[stream].pos = 0;
+        r = f_opendir(&streams[stream].dir, "/");
+    }
+    return result_of(r, "list");
+}
+
+enum disk_result disk_next_file(unsigned stream, char *name, unsigned size, uint32_t *bytes)
+{
+    DIR *d = &streams[stream].dir;
+    FILINFO info;
+    FRESULT r;
+
+    for (;;) {
+        r = f_readdir(d, &info);
+        /* The volume was mounted again since the last file: the directory is opened anew and what it gave already
+         * is passed over. */
+        if (r == FR_INVALID_OBJECT) {
+            r = f_opendir(d, "/");
+            for (uint32_t i = 0; r == FR_OK && i <= streams[stream].pos; i++) {
+                r = f_readdir(d, &info);
+            }
+        }
+        if (r != FR_OK) {
+            return result_of(r, "list");
+        }
+        if (info.fname[0] == '\0') {
+            return DISK_NO_FILE;
+        }
+        streams[stream].pos++;
+        if ((info.fattrib & AM_DIR) == 0) {
+            break;
+        }
+    }
+    copy_text(name, size, info.fname);
+    *bytes = (uint32_t)info.fsize;
+    return DISK_OK;
 }
 
 /* ---- Formatting the volume --------------------------------------------------------- */
@@ -552,6 +710,7 @@ static bool write_format_sector(uint32_t sector)
 
 bool disk_format(void)
 {
+    writes++;
     for (unsigned i = 0; i < sizeof format_sectors / sizeof *format_sectors; i++) {
         iwdg_kick();                        /* seven sectors: up to three seconds of erases and page programs */
         if (!write_format_sector(format_sectors[i])) {

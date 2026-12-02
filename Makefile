@@ -27,7 +27,7 @@ WCH_FILES := vendor/wch/ch32f20x.h vendor/wch/core_cm3.h vendor/wch/system_ch32f
 vendor/wch/ch32f20x.h:        URL := $(WCH_URL)/SRC/StdPeriphDriver/inc/ch32f20x.h
 vendor/wch/core_cm3.h:        URL := $(WCH_URL)/SRC/CMSIS/core_cm3.h
 vendor/wch/system_ch32f20x.h: URL := $(WCH_URL)/ADC/ADC_DMA/system_ch32f20x.h
-# The WCH Bluetooth library of the same commit, which only a BTLOG=1 build links (fw/app/ble_log.c).
+# The WCH Bluetooth library of the same commit, which every application links (fw/app/ble_lib.c).
 WCH_BLE_FILES := vendor/wch/ble/wchble.h vendor/wch/ble/wchble.lib
 vendor/wch/ble/wchble.h:      URL := $(WCH_URL)/BLE/LIB/wchble.h
 vendor/wch/ble/wchble.lib:    URL := $(WCH_URL)/BLE/LIB/wchble.lib
@@ -37,22 +37,23 @@ $(MINIWARE_ZIPS): URL = https://forum.minidso.com/forumdownload/$(notdir $@)
 
 BUILD := build
 
-# BTLOG=1: the debug build whose Bluetooth broadcasts the log in advertising (fw/app/ble_log.c, tools/btlog.py),
-# the only way to read the log while a USB-PD charger holds the plate's one USB-C socket. It has its own output
-# directory, so that a relink in the same one is never skipped (make compares whole seconds) and the plain
-# application keeps neither the radio nor the vendor binary.
+# BTLOG=1: the debug build whose Bluetooth broadcasts the log in advertising (fw/app/ble_log.c, tools/btlog.py)
+# in place of the command channel (fw/app/ble.c), the only way to read the log while a USB-PD charger holds the
+# plate's one USB-C socket. It has its own output directory, so that a relink in the same one is never skipped
+# (make compares whole seconds).
 BTLOG      ?=
-BTLOG_DEF  := $(if $(filter 1,$(BTLOG)),-DBTLOG -Ivendor/wch/ble)
 LOADER_DIR := $(BUILD)/loader
 APP_DIR    := $(BUILD)/app$(if $(filter 1,$(BTLOG)),-btlog)
-APP_LIBS   := $(if $(filter 1,$(BTLOG)),vendor/wch/ble/wchble.lib)
+# The loader is built with link-time optimization to fit its 8 KB; it takes no interrupt, so its vector table has
+# only the 16 entries of the core (fw/common/startup.c).
+LOADER_LDFLAGS := -Os -flto
+APP_LIBS   := vendor/wch/ble/wchble.lib
 # The library was built by Keil, whose objects say wchar_t is two bytes, and the radio code it brings runs from
 # RAM, so the image has a segment that is writable and executable at once: both are meant, not worth a warning.
-BTLOG_LDFLAGS := -Wl,--no-wchar-size-warning -Wl,--no-warn-rwx-segments
-APP_LDFLAGS   := $(if $(filter 1,$(BTLOG)),$(BTLOG_LDFLAGS))
-WCH_DEPS   := $(WCH_FILES) $(if $(filter 1,$(BTLOG)),$(WCH_BLE_FILES))
+APP_LDFLAGS := -Wl,--no-wchar-size-warning -Wl,--no-warn-rwx-segments
+WCH_DEPS   := $(WCH_FILES) $(WCH_BLE_FILES)
 
-# Identifies one build of an image: REQ_INFO reports it back, the vector table carries it.
+# Identifies one build of an image: SYSTem:INFO? and *IDN? report it back, the vector table carries it.
 IMAGE_ID := $(shell date +%s)
 
 # -DCH32F20x_D8W: the CH32F208 variant of the vendor header.
@@ -61,11 +62,11 @@ CFLAGS := -mcpu=cortex-m3 -mthumb -Os -Wall -Wextra -ffreestanding -MMD -MP \
           -ffunction-sections -fdata-sections \
           -Ifw/common -Ivendor/wch -DCH32F20x_D8W
 
-LOADER_OBJ := $(addprefix $(LOADER_DIR)/,startup.o system.o board.o usb.o flash.o main.o)
+LOADER_OBJ := $(addprefix $(LOADER_DIR)/,startup.o system.o board.o usb.o scpi_core.o flash.o main.o)
 APP_OBJ    := $(addprefix $(APP_DIR)/,startup.o system.o board.o usb.o log.o spi.o lcd.o fonts.o adc.o module.o \
                 fault.o profile.o msc.o disk.o runlog.o string.o ff.o ffunicode.o fan.o led.o buttons.o heater.o \
-                regulator.o i2c.o tilt.o pd.o pd_msg.o screen.o chart.o flash.o settings.o main.o \
-                $(if $(filter 1,$(BTLOG)),ble_log.o))
+                regulator.o i2c.o tilt.o pd.o pd_msg.o screen.o chart.o flash.o settings.o scpi_core.o scpi.o main.o ble_lib.o \
+                $(if $(filter 1,$(BTLOG)),ble_log.o,ble.o))
 
 LOADER_HEX := $(LOADER_DIR)/mhp50_loader.hex
 APP_HEX    := $(APP_DIR)/mhp50_app.hex
@@ -76,15 +77,16 @@ FORCE:
 
 .DEFAULT_GOAL := help
 
-.PHONY: help loader app full fonts screens emulator pdtest miniware install stock bench-env flash info log log-follow btlog fault press dump clean FORCE
+.PHONY: help loader app full fonts screens emulator web pdtest miniware install stock bench-env flash flash-loader info log log-follow btlog fault press dump clean FORCE
 
 help:
 	@echo "make loader     build $(LOADER_HEX): the loader (flash 0x08010000-0x08011FFF), in the form of the stock Miniware hex"
 	@echo "make app        build $(APP_HEX): the application (flash 0x08012000-0x08052FFF)"
-	@echo "BTLOG=1 with make app or make flash builds the application into $(BUILD)/app-btlog/ with the WCH Bluetooth library: it broadcasts the log in advertising, nothing else (make btlog)"
+	@echo "BTLOG=1 with make app or make flash builds the application into $(BUILD)/app-btlog/ with fw/app/ble_log.c in place of ble.c: its Bluetooth broadcasts the log in advertising (make btlog) instead of carrying the command channel"
 	@echo "make fonts      regenerate fw/app/fonts.c and fonts.h from vendor/fonts/"
 	@echo "make screens    draw the screens with the firmware's own drawing code into $(BUILD)/screens/*.png"
 	@echo "make emulator   build docs/emulator/index.html: the firmware in WebAssembly inside a drawing of the plate, one file for a browser"
+	@echo "make web        serve the phone app (docs/app/) on http://localhost:8000"
 	@echo "make full       build $(BUILD)/mhp50_full.hex: the loader and the application in one hex for the stock DFU disk"
 	@echo "make pdtest     build and run the host test of the USB PD message layer (fw/app/pd_msg.c)"
 	@echo "make miniware   download the stock Miniware firmware into vendor/miniware/ (make stock fetches the V3.02 zip itself)"
@@ -93,7 +95,8 @@ help:
 	@echo "make install    copy the loader and the application in one hex onto the DFU disk of the plate (plugged in with A held; Linux, root); once"
 	@echo "make stock      put the stock APP V3.02 and UI V2.01 back through the same DFU disk"
 	@echo "make flash      build the app and flash it over USB through the loader"
-	@echo "make info       print what the plate reports over USB (loader or app, build id)"
+	@echo "make flash-loader  build the loader and write it over USB through the running app (0x08010000-0x08011FFF)"
+	@echo "make info       print what the plate reports over USB (loader or app, build id, reset cause)"
 	@echo "make log        print the application log kept in the plate RAM"
 	@echo "make log-follow follow the application log over USB (Ctrl-C to stop)"
 	@echo "make btlog      follow the log a BTLOG=1 build broadcasts, with the Bluetooth adapter where the plate is (Ctrl-C to stop)"
@@ -155,6 +158,10 @@ docs/emulator/index.html: $(PROTO_SRC) fw/app/main.c tools/proto/shell.html tool
 	    --embed-file profiles@/gcode --embed-file tools/proto/rework_v2.gcode@/gcode/rework_v2.gcode \
 	    --shell-file tools/proto/shell.html -o $@
 
+# The phone app is static files, served as they are (on GitHub Pages from docs/, here from this computer).
+web:
+	python3 -m http.server -d docs/app 8000 --bind 127.0.0.1
+
 # The USB PD message layer on this computer: fw/app/pd_msg.c is pure, so the test builds it with the host compiler.
 PDTEST_DIR   := $(BUILD)/pdtest
 
@@ -192,11 +199,13 @@ $(3)/startup.o: CFLAGS += -DIMAGE_ID=$(IMAGE_ID)
 $(3)/startup.o: FORCE
 endef
 $(eval $(call image_rules,loader,LOADER,$(LOADER_DIR),$(WCH_FILES)))
+$(LOADER_DIR)/%.o: CFLAGS += -flto
+$(LOADER_DIR)/startup.o: CFLAGS += -DVECTOR_COUNT=16
 $(eval $(call image_rules,app,APP,$(APP_DIR),$(WCH_DEPS)))
 
 # FatFs as published (vendor/fatfs/), for the application's read-only view of the USB disk. Its configuration is
-# fw/app/ffconf.h, and fw/app/string.h stands in for the C library's. BTLOG_DEF is empty unless BTLOG=1.
-$(APP_DIR)/%.o: CFLAGS += -Ifw/app -Ivendor/fatfs $(BTLOG_DEF)
+# fw/app/ffconf.h, and fw/app/string.h stands in for the C library's.
+$(APP_DIR)/%.o: CFLAGS += -Ifw/app -Ivendor/fatfs -Ivendor/wch/ble
 
 $(APP_DIR)/%.o: vendor/fatfs/%.c | $(APP_DIR) $(WCH_DEPS)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -222,14 +231,19 @@ stock: $(STOCK_ZIP)
 	unzip -jq $(STOCK_ZIP) $(addprefix MHP50APPV302/,$(STOCK_HEX)) -d build/stock
 	for f in $(STOCK_HEX); do $(call on_bench,tools/dfu.sh build/stock/$$f,sh tools/dfu.sh build/stock/$$f) || exit 1; done
 
-# Create the venv with pyusb on BENCH_HOST once; nothing to do on this computer.
+# Create the venv with pyserial on BENCH_HOST once; nothing to do on this computer.
 bench-env:
 	$(if $(BENCH_HOST),$(SSH) $(BENCH_HOST) 'mkdir -p $(REMOTE_DIR) && cd $(REMOTE_DIR) && \
 	    { test -x .venv/bin/python || python3 -m venv .venv; } && \
-	    { .venv/bin/python -c "import usb.core; usb.core.find()" 2>/dev/null || .venv/bin/pip install pyusb; }')
+	    { .venv/bin/python -c "import serial.tools.list_ports" 2>/dev/null || .venv/bin/pip install pyserial; }')
 
 flash: $(APP_HEX) bench-env
 	$(call on_bench,tools/mhp50.py $(APP_HEX),$(PY) tools/mhp50.py flash $(APP_HEX))
+
+# A new loader goes in through the running application, which may rewrite the loader's pages and nothing else; the
+# first loader of a plate goes in with make install.
+flash-loader: $(LOADER_HEX) bench-env
+	$(call on_bench,tools/mhp50.py $(LOADER_HEX),$(PY) tools/mhp50.py flash-loader $(LOADER_HEX))
 
 info: bench-env
 	$(call on_bench,tools/mhp50.py,$(PY) tools/mhp50.py info)

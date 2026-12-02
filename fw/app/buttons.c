@@ -78,7 +78,7 @@ static uint8_t step(struct button *b, uint32_t now_ms)
     return event;
 }
 
-/* Queue the events of a mask, oldest first, with interrupts masked: SysTick and the USB interrupt both add to it.
+/* Queue the events of a mask, oldest first, with interrupts masked: SysTick and the main loop both add to it.
  * A full queue drops what does not fit, which takes seven presses the main loop never looked at. */
 static void add_pending(uint8_t events)
 {

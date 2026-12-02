@@ -28,26 +28,27 @@
  * until it is stopped (docs/SPEC.md 1). A stop, the end of a profile or a fault turns the heater off at once.
  *
  * The screen goes into the text log in the noinit RAM ring as one line whenever it changes, the regulator a line
- * every period: over USB that log is the only way to see what is on the glass. The same text goes onto the plate's
- * own disk as the run writes it, in RUNLOG.TXT (runlog.c), so the log of the last run is there for a computer to
- * read; the file holds that run and nothing of the one before it.
- * The application answers the vendor requests of mhp50.h over USB: info, memory reads, reads of the external W25Q64,
- * a button press, a file uploaded onto the disk, reset, clearing the fault record. Whatever faults ends in fault.c,
- * which resets into the loader.
+ * every period: that log, and MEASure? of the command channel, are how a computer sees what is on the glass. The same
+ * text goes onto the plate's own disk as the run writes it, in RUNLOG.TXT (runlog.c), so the log of the last run is
+ * there for a computer to read; the file holds that run and nothing of the one before it.
+ * On USB the application is a serial port and a disk (usb.c, msc.c). The port, and Bluetooth (ble.c), carry the
+ * command channel of scpi.h, whose commands reach this file through ui.h: what the plate is doing, and the starts,
+ * the stop and the settings, which go the ways the buttons go. Whatever faults ends in fault.c, which resets into the
+ * loader.
  *
  * The volume has one owner at a time. By default it is the plate: the host sees no medium (msc.c), and the firmware
  * reads the volume (disk.c), listing the G-code files at the start and again once something has written to it, and
- * writes it with the heater off - the room for the run's log, and a file uploaded over USB. The owner hands the
- * volume to the host by entering the disk mode from the settings; while the mode is on the plate does not touch the
- * volume and an upload or a format over USB is refused, as it is while a run goes, and leaving the mode reads the
- * volume again. USB runs in its interrupt; what needs SPI1 (the W25Q64 reads and writes) waits for the main
- * loop and board_idle().
+ * writes it with the heater off - the room for the run's log, and the files the command channel writes or deletes.
+ * The owner hands the volume to the host by entering the disk mode from the settings; while the mode is on the plate
+ * does not touch the volume and the channel's commands on it are refused, as its writes are while a run goes, and
+ * leaving the mode reads the volume again. USB runs in its interrupt; what needs SPI1 (the W25Q64 reads and writes)
+ * waits for the main loop and board_idle().
  *
  * Nothing here touches PC0-PC2.
  */
 
 #include "adc.h"
-#include "ble_log.h"
+#include "ble.h"
 #include "board.h"
 #include "buttons.h"
 #include "chart.h"
@@ -64,9 +65,11 @@
 #include "profile.h"
 #include "regulator.h"
 #include "runlog.h"
+#include "scpi.h"
 #include "screen.h"
 #include "settings.h"
 #include "tilt.h"
+#include "ui.h"
 #include "usb.h"
 #include "spi.h"
 
@@ -101,80 +104,8 @@ void USB_LP_CAN1_RX0_IRQHandler(void)
     usb_poll();
 }
 
-static bool app_in_request(const struct usb_setup *s, uint8_t *reply, uint16_t *len)
-{
-    uint32_t address = usb_setup_addr(s);
-
-    if (s->bRequest != REQ_SPI_READ || address >= W25Q64_SIZE || s->wLength > W25Q64_SIZE - address) {
-        return false;
-    }
-    w25q_read(address, reply, s->wLength);
-    *len = s->wLength;
-    return true;
-}
-
-/* Set by a request to write the disk that was refused because a run is going or the computer has the volume (the disk
- * mode); the main loop says so in the log. */
-static volatile bool write_refused;
-
-/* Set by REQ_FORMAT; the main loop does the writing, where nothing heats. */
-static volatile bool format_wanted;
-
-/* Whether a run is going, for the request handler below: state is set further down this file. */
-static bool run_going(void);
-
-/* Whether the disk mode is open: the computer owns the volume, so the plate writes none of it. */
-static bool disk_mode(void);
-
-/* The host's writes of the volume, as the plate does them for it, wait for neither of the two. */
-static bool volume_busy(void)
-{
-    return run_going() || disk_mode();
-}
-
-static bool app_out_request(const struct usb_setup *s, const uint8_t *data, uint16_t len)
-{
-    switch (s->bRequest) {
-    case REQ_BUTTON:
-        if (len != 0 || s->wIndex != 0 || s->wValue == 0 || (s->wValue & ~BUTTON_ALL) != 0) {
-            return false;
-        }
-        buttons_inject((uint8_t)s->wValue);
-        return true;
-    /* An upload only stages bytes here; disk_put_work() writes the file from the main loop, with nothing heating. */
-    case REQ_PUT_BEGIN:
-        if (volume_busy()) {
-            write_refused = true;
-            return false;
-        }
-        return disk_put_begin(data, len);
-    case REQ_PUT_DATA:
-        return disk_put_data(usb_setup_addr(s), data, len);
-    case REQ_PUT_END:
-        if (volume_busy()) {
-            write_refused = true;
-            return false;
-        }
-        return len == 0 && disk_put_end(usb_setup_addr(s));
-    case REQ_FORMAT:
-        if (len != 0 || s->wValue != 0 || s->wIndex != 0) {
-            return false;
-        }
-        if (volume_busy()) {
-            write_refused = true;
-            return false;
-        }
-        format_wanted = true;
-        return true;
-    default:
-        return false;
-    }
-}
-
-static const struct usb_config usb_config = {
+const struct usb_config usb_config = {
     .mode = MODE_APP,
-    .in_request = app_in_request,
-    .out_request = app_out_request,
     .config_descr = msc_config_descr,
     .configured = msc_configured,
     .class_request = msc_class_request,
@@ -268,9 +199,9 @@ static struct {
     uint32_t vin_mv;
 } sensed;
 
-static enum ui_mode mode = UI_HOLD;         /* of the run going, or of the one a start would begin */
-static volatile enum ui_state state = UI_IDLE;      /* run_going() reads it in the USB interrupt */
-static volatile enum screen_id screen_now = SCREEN_LIST;    /* disk_mode() reads it in the USB interrupt */
+static enum ui_mode mode = UI_HOLD;         /* of the run going, or of the last one */
+static enum ui_state state = UI_IDLE;
+static enum screen_id screen_now = SCREEN_LIST;
 static int16_t hold_dc = HOLD_START_DC;
 static uint32_t pd_mv_seen, pd_ma_seen;     /* the contract the duty limit was worked out for */
 
@@ -303,6 +234,7 @@ static uint32_t run_s;                      /* seconds of the finished run */
 static char notice[BAR_LEN];                /* a start refused: red on the screen it was refused on, until the next try */
 static char last_fault[BAR_LEN];            /* how the last run ended badly: red on the manual screen, until the next start */
 static char run_name[PROFILE_NAME_LEN];     /* the name of the profile that runs or has run */
+static char run_file[DISK_NAME_LEN + 1u];   /* the file of the program that runs or has run, "" for manual heating */
 static uint8_t fan_applied;
 static uint8_t led_applied[3];
 
@@ -331,9 +263,15 @@ static char step_text[PROFILE_MAX_STEPS][ROW_LEN];
 static uint8_t row_of_step[PROFILE_MAX_STEPS];
 static uint8_t n_step_rows;
 
-/* The bars of the screen being built, and the last screen logged. */
+/* The bars of the screen being built, the same bars of the last screen built as the glass shows them (the title with
+ * its right part, the message and its right part apart), and the last screen logged. */
 static char bar_title[BAR_LEN], bar_title_right[BAR_LEN], bar_msg[BAR_LEN], bar_msg_right[BAR_LEN];
+static char shown_title[SCREEN_BAR_CHARS + 1u], shown_msg[SCREEN_BAR_CHARS + 1u];
+static char shown_msg_right[SCREEN_BAR_CHARS + 1u];
 static char logged[256];
+
+/* A command of the channel changed what the glass shows without changing the screen or the run: redraw this pass. */
+static bool redraw_asked;
 
 static bool module_same(const struct module *a, const struct module *b)
 {
@@ -372,11 +310,7 @@ static bool profile_running(void)
     return state == UI_RUNNING && mode == UI_PROFILE;
 }
 
-static bool run_going(void)
-{
-    return state == UI_RUNNING;
-}
-
+/* Whether the disk mode is open: the computer owns the volume, so the plate reads and writes none of it. */
 static bool disk_mode(void)
 {
     return screen_now == SCREEN_DISK;
@@ -459,6 +393,12 @@ static void build_step_rows(int16_t start_dc)
             from = s->target_dc;
         }
     }
+}
+
+/* The row of the steps screen the running step is on, from 0: the title's "4/5" counts these. */
+static unsigned step_row(void)
+{
+    return run.idx < PROFILE_MAX_STEPS ? row_of_step[run.idx] : 0;
 }
 
 /*
@@ -615,33 +555,37 @@ static void fault_run(const char *title, const char *advice)
     end_run(title, advice, LCD_RED, true);
 }
 
-static void start_run(void)
+/*
+ * Start a run of this kind: manual heating to hold_dc, or the program of the selected row. NULL when it started;
+ * else the words of docs/UI.md 5 for why not, which also stand in red on the screen it was refused on until the
+ * next attempt.
+ */
+static const char *start_run(enum ui_mode want)
 {
     uint32_t now = ticks_ms;
     uint32_t log_from = noinit.log.head;    /* the run's file holds the log from here on, the start itself included */
     enum regulator_fault refusal;
     const char *block = start_block();
-    enum ui_mode want = screen_now == SCREEN_MANUAL || screen_now == SCREEN_PICK ? UI_HOLD : UI_PROFILE;
 
     notice[0] = '\0';                       /* the red line of docs/UI.md 5 stands until this, the next attempt */
     last_fault[0] = '\0';
     if (block != 0) {
         put_name(notice, block, sizeof notice - 1u);
-        return;
+        return notice;
     }
     if (want == UI_PROFILE) {
         unsigned line;
 
         if (!profile_ready() || (block = program_block()) != 0) {
             put_name(notice, block != 0 ? block : "Bad program", sizeof notice - 1u);
-            return;
+            return notice;
         }
         /* The runner waits for the temperature of a plate; a module whose temperature we cannot read yet
          * would walk the profile by time. Only a plate reaches this line, the rest is refused above. */
         line = profile_start(&run, &prof, MIN_DC, max_dc(), measured_dc(), sensed.m.cls == MODULE_PLATE, now);
         if (line != 0) {
             put_str(put_int(put_str(notice, "Line "), (int32_t)line), " asks too much heat");
-            return;
+            return notice;
         }
         setpoint_dc = PROFILE_SETPOINT_OFF;
         put_name(run_name, prof.name[0] != '\0' ? prof.name : sel_file()->name, sizeof run_name - 1u);
@@ -650,8 +594,9 @@ static void start_run(void)
     refusal = regulator_start(sensed.m.subtype, now);
     if (refusal != REGULATOR_OK) {
         put_name(notice, refusal_text[refusal], sizeof notice - 1u);
-        return;
+        return notice;
     }
+    put_str(run_file, want == UI_PROFILE ? sel_file()->name : "");
     mode = want;
     run_module = sensed.m;
     run_start_ms = now;
@@ -667,19 +612,11 @@ static void start_run(void)
         chart_start_profile(&prof, &prof_plan, run_start_dc, now);
         build_step_rows(run_start_dc);
     }
-    /* Nothing may write the volume for the length of the run, and the host is not waiting for an answer any more:
-     * what it staged before the run is dropped here rather than carried out when the run ends. */
-    if (disk_put_drop()) {
-        log_printf("disk: the staged upload is dropped, a run is starting\n");
-    }
-    if (format_wanted) {
-        format_wanted = false;
-        log_printf("disk: the format is dropped, a run is starting\n");
-    }
     /* The heater is armed but off until the first regulator_tick() below in the loop, so the FatFs writes that make
      * room for the run's log still happen with nothing heating. */
     runlog_begin(log_from);
     log_printf("run started\n");
+    return 0;
 }
 
 /* Open a screen; the red line of a refusal belongs to the screen it was refused on. */
@@ -824,7 +761,7 @@ static void press(uint8_t event)
             if (sel_row == 0 || sel_settings()) {
                 open_row();
             } else {
-                start_run();
+                start_run(UI_PROFILE);
             }
             break;
         default:             break;
@@ -895,7 +832,7 @@ static void press(uint8_t event)
                 hold_dc = settings_get((uint8_t)(SETTING_PRESET_1 + pick_sel));
                 clamp_hold();                           /* a preset stops at the limit of a plate already; this is
                                                            here in case the two limits ever part */
-                start_run();
+                start_run(UI_HOLD);
             }
             break;
         default:
@@ -961,7 +898,7 @@ static void press(uint8_t event)
             if (running) {
                 end_run("Stopped by hand", 0, LCD_RED, false);
             } else {
-                start_run();
+                start_run(UI_HOLD);
             }
             break;
         default:
@@ -977,7 +914,7 @@ static void press(uint8_t event)
             if (running) {
                 end_run("Stopped by hand", 0, LCD_RED, false);
             } else {
-                start_run();
+                start_run(UI_PROFILE);
             }
             break;
         default:
@@ -1031,10 +968,9 @@ static void run_profile(void)
 
         if (st == PROFILE_TOO_SLOW) {
             char title[BAR_LEN], msg[BAR_LEN];
-            unsigned row = run.idx < PROFILE_MAX_STEPS ? row_of_step[run.idx] + 1u : 1u;
 
             /* The step is named as the title bar names it, by its G-code line, and the run beeps once (profile.c). */
-            put_str(put_int(put_str(title, "Step "), (int32_t)row), " was too slow");
+            put_str(put_int(put_str(title, "Step "), (int32_t)step_row() + 1), " was too slow");
             put_whole_c(put_str(msg, "It stuck at "), measured_dc());
             end_run(title, msg, LCD_RED, true);
         } else if (st == PROFILE_FINISHED) {
@@ -1219,7 +1155,7 @@ static void program_message(struct screen *s, const char *block)
 /* The row of the step that runs, and the page of the steps screen moved to show it when the step changed. */
 static unsigned running_row(void)
 {
-    unsigned row = run.idx < PROFILE_MAX_STEPS ? row_of_step[run.idx] : 0;
+    unsigned row = step_row();
 
     if (row != followed_row) {
         followed_row = (uint8_t)row;
@@ -1228,13 +1164,21 @@ static unsigned running_row(void)
     return row;
 }
 
+/*
+ * The watts the plate takes this second: over the regulator's period, not of the burst inside it, because a burst
+ * is a fraction of a period and the power of the burst alone would read 0 for most of a second of holding a
+ * temperature. Nothing when nothing heats: the last burst of a run that is over is not taken now.
+ */
+static uint16_t power_now_w(void)
+{
+    return state == UI_RUNNING ? (uint16_t)(heater_power_w() * regulator_output_pct() / 100u) : 0;
+}
+
 /* The two lines of watts beside the big temperature: what the plate takes this second and what the input allows. */
 static void show_power(struct screen *s)
 {
-    /* The watts over the regulator's period, not of the burst inside it: a burst is a fraction of a period, so the
-       power of the burst alone would read 0 for most of a second of holding a temperature. */
     s->power_shown = true;
-    s->power_w = (uint16_t)(heater_power_w() * regulator_output_pct() / 100u);
+    s->power_w = power_now_w();
     s->power_max_w = (uint16_t)heater_power_limit_w();
     s->power_from_usb = heater_source() == SOURCE_USB;
 }
@@ -1420,11 +1364,12 @@ static bool same_text(const char *a, const char *b)
 }
 
 /*
- * One bar as the glass shows it: the right part against the right edge, cut to the width of the bar, and the left
- * part cut where that one begins and a blank before it -- the arithmetic of bar() in fw/app/screen.c. The log is
- * read instead of the glass, so it has to lose the same characters the glass loses.
+ * One bar as the glass shows it, its two parts into left_out and right_out: the right part against the right edge,
+ * cut to the width of the bar, and the left part cut where that one begins and a blank before it -- the arithmetic
+ * of bar() in fw/app/screen.c. The log and the command channel are read instead of the glass, so they have to lose
+ * the same characters the glass loses.
  */
-static char *put_bar(char *p, const char *left, const char *right)
+static void cut_bar(const char *left, const char *right, char *left_out, char *right_out)
 {
     unsigned rl = 0;
     unsigned room;
@@ -1433,17 +1378,35 @@ static char *put_bar(char *p, const char *left, const char *right)
         rl++;
     }
     room = rl + 1u < SCREEN_BAR_CHARS ? SCREEN_BAR_CHARS - rl - 1u : 0u;
-    p = put_name(p, left != 0 ? left : "", rl != 0 ? room : SCREEN_BAR_CHARS);
-    if (rl != 0) {
-        p = put_name(put_str(p, " "), right, rl);
+    put_name(left_out, left != 0 ? left : "", rl != 0 ? room : SCREEN_BAR_CHARS);
+    put_name(right_out, rl != 0 ? right : "", rl);
+}
+
+/* The same bar on one line, the blank between its parts. */
+static char *put_bar(char *p, const char *left, const char *right)
+{
+    char l[SCREEN_BAR_CHARS + 1u], r[SCREEN_BAR_CHARS + 1u];
+
+    cut_bar(left, right, l, r);
+    p = put_str(p, l);
+    if (r[0] != '\0') {
+        p = put_str(put_str(p, " "), r);
     }
     return p;
 }
 
+/* The bars of the screen just built as the glass shows them, for the screen line of the log and for MEASure?. */
+static void keep_bars(const struct screen *s)
+{
+    put_bar(shown_title, s->title, s->title_right);
+    cut_bar(s->msg, s->msg_right, shown_msg, shown_msg_right);
+}
+
 /*
- * The screen as one line of the log: over USB that log is the only way to see what is on the glass, so every change
- * of it goes in there, as the six lines of the screen before this one did. What is on the line is what the glass
- * shows: which screen, both bars, the big temperature or the selected row, and the scales of the chart.
+ * The screen as one line of the log: the log is one way to see what is on the glass, so every change of it goes in
+ * there, as the six lines of the screen before this one did. What is on the line is what the glass shows: which
+ * screen, both bars (keep_bars() has cut them as the glass does), the big temperature or the selected row, and the
+ * scales of the chart.
  */
 static void log_screen(const struct screen *s)
 {
@@ -1458,8 +1421,8 @@ static void log_screen(const struct screen *s)
     /* Which of the two the right button offers, as the log words it: docs/UI.md 5 takes start away, it does not grey it. */
     p = put_str(p, s->running ? " stop" : s->can_start ? " start" : "");
     p = put_str(p, s->editing ? " edit" : "");
-    p = put_bar(put_str(p, " | "), s->title, s->title_right);
-    p = put_bar(put_str(p, " | "), s->msg, s->msg_right);
+    p = put_str(put_str(p, " | "), shown_title);
+    p = put_bar(put_str(p, " | "), shown_msg, shown_msg_right);
     if (s->rows != 0) {
         /* The page that is on the glass, from the row the view starts at, the selected one marked as docs/UI.md 2
          * marks it: on the glass it is drawn inverted, here it carries the '>' of the layouts of docs/UI.md 5. */
@@ -1502,6 +1465,7 @@ static void redraw(void)
 
     build_screen(&s);
     screen_draw(&s);
+    keep_bars(&s);
     log_screen(&s);
 }
 
@@ -1518,12 +1482,121 @@ static void log_sensors(void)
         log_printf("tilt: no answer\n");
     }
 }
+/* ---- What the command channel asks of the interface (ui.h) ---- */
 
+enum ui_run ui_run(void)
+{
+    if (state == UI_RUNNING) {
+        return mode == UI_HOLD ? UI_RUN_HEAT : UI_RUN_PROG;
+    }
+    return screen_now == SCREEN_END ? UI_RUN_END : disk_mode() ? UI_RUN_DISK : UI_RUN_IDLE;
+}
+
+void ui_status(struct ui_status *st)
+{
+    bool running = state == UI_RUNNING;
+    unsigned source = heater_source();
+    const char *block = start_block();
+    uint32_t mv, ma;
+
+    st->run = ui_run();
+    st->module = sensed.m;
+    st->temp_known = sensed.m.cls == MODULE_PLATE;
+    st->temp_dc = (int16_t)sensed.plate_dc;
+    st->heating = running && (mode == UI_HOLD || setpoint_dc != PROFILE_SETPOINT_OFF);
+    st->setpoint_dc = mode == UI_HOLD ? hold_dc : setpoint_dc;
+    st->power_w = power_now_w();
+    st->available_w = (uint16_t)heater_power_limit_w();
+    st->input = source == SOURCE_DC ? UI_INPUT_DC : source != SOURCE_USB ? UI_INPUT_NONE
+              : pd_contract(&mv, &ma) ? UI_INPUT_PD : UI_INPUT_USB;
+    st->vin_mv = sensed.vin_mv;
+    st->file = running || screen_now == SCREEN_END ? run_file : "";
+    st->step = profile_running() ? step_row() + 1u : 0;
+    st->steps = profile_running() ? n_step_rows : 0;
+    st->elapsed_s = running ? (ticks_ms - run_start_ms) / 1000u : screen_now == SCREEN_END ? run_s : 0;
+    st->title = shown_title;
+    st->msg = shown_msg;
+    st->msg_right = shown_msg_right;
+    st->block = disk_mode() ? "USB disk mode is on" : block != 0 ? block : "";    /* HEAT ON gets -200 there */
+}
+
+int16_t ui_max_dc(void)
+{
+    return max_dc();
+}
+
+/* A start from the channel leaves whatever screen is open: a value open for editing there goes back to what it held
+ * when it was opened, as the left hold puts it back, so the screen is not found half edited later. */
+static void drop_edit(void)
+{
+    if (!settings_editing) {
+        return;
+    }
+    if (screen_now == SCREEN_SETTINGS) {
+        settings_set(settings_sel, settings_was);
+        settings_row(settings_sel);
+    } else if (screen_now == SCREEN_PRESETS) {
+        settings_set((uint8_t)(SETTING_PRESET_1 + presets_sel), settings_was);
+    }
+    settings_editing = false;
+}
+
+void ui_set_manual(int16_t dc)
+{
+    hold_dc = dc;
+    set_hold(0);
+    redraw_asked = true;                            /* the manual screen, should it be open, shows it */
+}
+
+int16_t ui_manual(void)
+{
+    return hold_dc;
+}
+
+const char *ui_heat(void)
+{
+    const char *refused;
+
+    drop_edit();
+    go(SCREEN_MANUAL);
+    refused = start_run(UI_HOLD);
+    redraw_asked = true;                            /* a refusal changes only the message bar of an open screen */
+    return refused;
+}
+
+const char *ui_run_program(unsigned index)
+{
+    const char *refused;
+
+    drop_edit();
+    sel_row = (uint8_t)(index + 1u);
+    list_view = page_of(list_view, sel_row, list_count());
+    go(SCREEN_LIST);
+    refused = start_run(UI_PROFILE);
+    redraw_asked = true;                            /* as in ui_heat() */
+    return refused;
+}
+
+void ui_stop(void)
+{
+    if (state == UI_RUNNING) {
+        end_run("Stopped by hand", 0, LCD_RED, false);
+    }
+}
+
+void ui_setting(uint8_t s, int16_t v)
+{
+    settings_set(s, v);
+    settings_save();
+    if (s < SETTING_SHOWN) {
+        settings_row(s);                            /* the row of the settings screen, should it be open */
+    }
+    redraw_asked = true;
+}
 
 /* The waits of the display and module drivers do the USB work that needs SPI1: the display is between transfers. */
 void board_idle(void)
 {
-    usb_work();
     msc_work();
 }
 
@@ -1535,7 +1608,7 @@ uint32_t board_ms(void)
 int main(void)
 {
     uint32_t next_report_ms = 0, next_sensor_log_ms = 0;
-    uint32_t blocks_seen = 0, last_write_ms = 0;
+    uint32_t blocks_seen = 0, writes_seen = 0, last_write_ms = 0;
     bool rescan = false;
 
     iwdg_kick();
@@ -1558,20 +1631,26 @@ int main(void)
     log_printf("init: panel rev %u, adc offset %d\n", lcd_panel_rev(), adc_offset());
     disk_scan();
     iwdg_kick();
-    usb_init(&usb_config);
+    usb_init();
     usb_irq_enable();
-    ble_log_init();                                 /* make BTLOG=1 only: the log goes out over Bluetooth too */
+    ble_init();                                     /* the command channel, or the log in a BTLOG=1 build */
     for (;;) {
-        uint8_t event = buttons_take();
         enum ui_state state_before = state;
         enum screen_id screen_before = screen_now;
-        bool redraw_now = event != 0;
+        bool redraw_now, rescan_now = false;
+        uint8_t event;
 
         iwdg_kick();
-        usb_work();
+        /* First in the pass, so that what a command changes is drawn by the end of it, before the pipe's next command
+         * reads the screen: the press of a SYSTem:KEY is taken right below. */
+        scpi_poll();
+        usb_serial_poll();
+        event = buttons_take();
+        redraw_now = event != 0 || redraw_asked;
+        redraw_asked = false;
         msc_work();
         pd_poll();
-        ble_log_poll();
+        ble_poll();
         /*
          * A charger that renegotiates gives the plate another voltage and another power: the peak VIN the duty
          * limit rests on belongs to the contract that is gone, so it is dropped and sampled again, and the limit
@@ -1592,28 +1671,18 @@ int main(void)
             press(event);
             event = buttons_take();
         }
+        /* The host's writes are read once it has stopped writing; a write of the channel is over when its command is,
+         * so the list follows it in this pass, before the pipe's next command. */
         if (msc_blocks_written() != blocks_seen) {
             blocks_seen = msc_blocks_written();
             last_write_ms = ticks_ms;
             rescan = true;
         }
-        if (write_refused) {
-            write_refused = false;
-            log_printf("disk: write refused, a run is going or the computer has the disk\n");
+        if (disk_writes() != writes_seen) {
+            writes_seen = disk_writes();
+            rescan_now = true;
         }
-        /* The volume's FAT and directory change here, where nothing heats and the computer does not have the disk. */
-        if (!volume_busy() && disk_put_work()) {
-            last_write_ms = ticks_ms;
-            rescan = true;
-        }
-        if (!volume_busy() && format_wanted) {
-            format_wanted = false;
-            if (disk_format()) {
-                last_write_ms = ticks_ms;
-                rescan = true;
-            }
-        }
-        if (rescan && !disk_mode() && ticks_ms - last_write_ms >= DISK_SETTLE_MS) {
+        if (!disk_mode() && (rescan_now || (rescan && ticks_ms - last_write_ms >= DISK_SETTLE_MS))) {
             rescan = false;
             disk_scan();
             /* The list moved under the selection: read the file of the row again, and keep the row inside the list. */

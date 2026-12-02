@@ -23,7 +23,7 @@ void buttons_tick(uint32_t now_ms);
 /* The oldest event not taken yet, one BUTTON_*, or 0 when there is none; from the main loop. */
 uint8_t buttons_take(void);
 
-/* Add events (an OR of BUTTON_*) as if the buttons had given them, for REQ_BUTTON; may run in the USB interrupt. */
+/* Add events (an OR of BUTTON_*) as if the buttons had given them, for SYSTem:KEY of the command channel (scpi.c). */
 void buttons_inject(uint8_t events);
 
 #endif

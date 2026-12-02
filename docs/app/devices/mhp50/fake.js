@@ -213,6 +213,9 @@ function createPlate(input) {
 
     /* Why manual heating would not start now, in the screen's words (start_block()). */
     p.block = () => {
+        if (p.run === RUN.DISK) {
+            return 'USB disk mode is on';
+        }
         if (p.module === 'NONE') {
             return 'Put a plate on to start';
         }

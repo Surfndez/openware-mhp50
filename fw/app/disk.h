@@ -9,10 +9,13 @@
 #include "profile.h"
 
 #define DISK_MAX_FILES      16u
-#define DISK_NAME_LEN       26u             /* characters of a name kept for display */
+#define DISK_NAME_LEN       64u             /* bytes of a name kept: every name the command channel writes, whole */
+#define DISK_PUT_MAX_NAME   64u             /* bytes of the name of a file written over the command channel */
+#define DISK_PUT_MAX_SIZE   PROFILE_MAX_TEXT    /* bytes of such a file: the longest profile the application reads */
+#define DISK_STREAMS        2u              /* reads of the volume carried across passes at once: one a pipe of scpi.h */
 
 struct disk_file {
-    char name[DISK_NAME_LEN + 1u];          /* the long name, cut at DISK_NAME_LEN: for display only */
+    char name[DISK_NAME_LEN + 1u];          /* the long name, cut at DISK_NAME_LEN: the glass shows less of it */
     char open_name[13];                     /* the 8.3 name (or the name itself when it is one): opens the file */
     bool valid;                             /* profile_parse() accepts the text */
     uint16_t err_line;                      /* not valid: the line it rejects, 0 when none is to blame */
@@ -46,22 +49,26 @@ bool disk_runlog_alloc(uint32_t size, uint32_t *flash);
  * False with the reason logged. The heater must be off. */
 bool disk_runlog_trim(uint32_t size);
 
+/* What the volume did with a request of the command channel (scpi.c). */
+enum disk_result {
+    DISK_OK,
+    DISK_NO_FILE,                           /* no file of that name in the root directory, or no file left in it */
+    DISK_BAD_NAME,                          /* not a name of the root directory */
+    DISK_ERROR,                             /* the volume did not mount, or FatFs failed (logged) */
+};
+
 /*
- * A file uploaded over USB, staged in RAM: the name (1 to PUT_MAX_NAME bytes), then its bytes at their offsets, then
- * its length, at most PUT_MAX_SIZE. Each returns false for anything it cannot take, and the caller stalls the
- * request. All three run in the USB interrupt and only fill RAM; disk_put_work() does the writing.
+ * A file written over the command channel, staged in RAM: begin with its name (1 to DISK_PUT_MAX_NAME bytes of
+ * printable ASCII, none of what FAT forbids, false otherwise), then its bytes in order, DISK_PUT_MAX_SIZE at most,
+ * then the end writes it into the root directory through FatFs, replacing a file of that name: false when that
+ * failed (logged). From the main loop, the end with the heater off.
  */
-bool disk_put_begin(const uint8_t *name, unsigned len);
-bool disk_put_data(uint32_t offset, const uint8_t *data, unsigned len);
-bool disk_put_end(uint32_t len);
+bool disk_put_begin(const char *name);
+void disk_put_data(const uint8_t *data, unsigned len);
+bool disk_put_end(void);
 
-/* Throw away an upload staged but not yet written, and say whether there was one: the start of a run calls this,
- * since the file cannot be written until the run is over and the host has long since been told it was taken. */
-bool disk_put_drop(void);
-
-/* From the main loop with the heater off: write the staged file, if there is one, and say whether the disk changed.
- * Nothing staged, or a write that failed (logged), returns false. */
-bool disk_put_work(void);
+/* Delete a file of the root directory (not a directory). The heater must be off. */
+enum disk_result disk_delete(const char *name);
 
 /*
  * Rewrite the volume into the layout it comes with from Miniware and nothing else: an empty FAT, an empty root
@@ -70,5 +77,33 @@ bool disk_put_work(void);
  * the heater off; takes up to about three seconds of erases and page programs.
  */
 bool disk_format(void);
+
+/* The three writes above, counted since the start, whether they worked or not: the list is read again after each. */
+uint32_t disk_writes(void);
+
+/* Which file of the last disk_scan() this name of the root directory is: the list holds programs only, so a file
+ * that is there but not a .gcode one of the first DISK_MAX_FILES is DISK_NO_FILE. */
+enum disk_result disk_find(const char *name, unsigned *index);
+
+/*
+ * Reads of the volume carried across passes of the main loop, a stream for each pipe of the command channel: a file
+ * in pieces, or the root directory a file at a time. Whatever else mounts the volume in between (a scan, a write, the
+ * room for a run's log) makes FatFs forget what the stream had open; its next call opens that again and goes back to
+ * where it stood: the file by its 8.3 name and position, the directory by the entries it has already read.
+ */
+
+/* Open a file of the root directory for reading, from its start; its size goes into size. */
+enum disk_result disk_open_file(unsigned stream, const char *name, uint32_t *size);
+
+/* The next bytes of the file, up to len of them; fewer when it ended early or FatFs failed (logged). */
+unsigned disk_read_file(unsigned stream, uint8_t *dst, unsigned len);
+
+/* Open the root directory for disk_next_file(); the bytes its clusters hold and the bytes still free go into used and
+ * free. */
+enum disk_result disk_open_dir(unsigned stream, uint32_t *used, uint32_t *free);
+
+/* The next file of the root directory (directories are passed over): its name, cut to size bytes with the NUL, and
+ * its length; DISK_NO_FILE after the last one. */
+enum disk_result disk_next_file(unsigned stream, char *name, unsigned size, uint32_t *bytes);
 
 #endif

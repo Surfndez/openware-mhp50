@@ -29,7 +29,7 @@ export const HEADER = Object.freeze({
     IDN: '*IDN?',
     /* <code>,"<text>", oldest first; 0,"No error" when the queue is empty */
     ERROR: 'SYSTem:ERRor?',
-    /* A|B[,<ms>]: a press of the left or right button held for ms, 30 to 10000, 100 when left out; 700 on is long */
+    /* A|B[,<ms>]: a press of the left or right button held for ms, 30 to 10000, 100 when left out; above 700 is long */
     KEY: 'SYSTem:KEY',
     /* the fault record of the application, NAME=value; an empty answer when none is recorded */
     FAULT: 'SYSTem:FAULt?',

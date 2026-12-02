@@ -46,6 +46,7 @@
 #include "../../fw/app/profile.h"
 #include "../../fw/app/regulator.h"
 #include "../../fw/app/runlog.h"
+#include "../../fw/app/scpi.h"
 #include "../../fw/app/screen.h"
 #include "../../fw/app/settings.h"
 #include "../../fw/app/spi.h"
@@ -823,40 +824,10 @@ bool disk_runlog_trim(uint32_t size)
     return false;
 }
 
-bool disk_put_begin(const uint8_t *name, unsigned len)
+/* Nothing writes the disk here: there is no command channel to ask for it. */
+uint32_t disk_writes(void)
 {
-    (void)name;
-    (void)len;
-    return false;
-}
-
-bool disk_put_data(uint32_t offset, const uint8_t *data, unsigned len)
-{
-    (void)offset;
-    (void)data;
-    (void)len;
-    return false;
-}
-
-bool disk_put_end(uint32_t len)
-{
-    (void)len;
-    return false;
-}
-
-bool disk_put_drop(void)
-{
-    return false;
-}
-
-bool disk_put_work(void)
-{
-    return false;
-}
-
-bool disk_format(void)
-{
-    return false;
+    return 0;
 }
 
 /* The log of a run goes onto the plate's own disk; in the browser the page shows the log itself. */
@@ -875,9 +846,22 @@ void runlog_end(void)
 
 /* ---- USB ----------------------------------------------------------------------------------------
  *
- * There is no host here: the requests of mhp50.h and the disk the plate shows a computer are not in the prototype.
- * The disk mode is still a screen one enters and leaves, because that is the interface.
+ * There is no host here: the serial port, the command channel of scpi.h and the disk the plate shows a computer are
+ * not in the prototype. The disk mode is still a screen one enters and leaves, because that is the interface.
  */
+
+void scpi_poll(void)
+{
+}
+
+/* No radio either: the phone app talks to the plate, not to the prototype. */
+void ble_init(void)
+{
+}
+
+void ble_poll(void)
+{
+}
 
 const uint8_t msc_config_descr[1] = { 0 };
 
@@ -921,20 +905,19 @@ void msc_present(bool on)
     log_printf("msc: the medium is %s\n", on ? "there" : "gone");
 }
 
-void usb_init(const struct usb_config *config)
+void usb_init(void)
 {
-    (void)config;
 }
 
 void usb_poll(void)
 {
 }
 
-void usb_irq_enable(void)
+void usb_serial_poll(void)
 {
 }
 
-void usb_work(void)
+void usb_irq_enable(void)
 {
 }
 
@@ -1073,8 +1056,8 @@ void pd_poll(void)
 
 /*
  * One pass of the loop of fw_main(): this is the piece of main.c the prototype repeats, and the only one. Left out
- * of it is what has no host and no volume here -- the USB work, the rescan of a disk a computer has written, the
- * refusals of an upload and the log of the run -- and the order of the rest is the order main.c has.
+ * of it is what has no host and no volume here -- the command channel and the USB work, the rescan of a disk
+ * something has written, and the log of the run -- and the order of the rest is the order main.c has.
  */
 static void pass(void)
 {
@@ -1150,7 +1133,8 @@ EMSCRIPTEN_KEEPALIVE void proto_button(uint32_t which, uint32_t down)
     }
 }
 
-/* One press as if it came over USB (REQ_BUTTON, tools/mhp50.py press): an OR of the BUTTON_* of buttons.h. */
+/* One press as if it came over the command channel (SYSTem:KEY, tools/mhp50.py press): an OR of the BUTTON_* of
+ * buttons.h. */
 EMSCRIPTEN_KEEPALIVE void proto_press(uint32_t events)
 {
     buttons_inject((uint8_t)(events & (BUTTON_A_SHORT | BUTTON_A_LONG | BUTTON_B_SHORT | BUTTON_B_LONG)));

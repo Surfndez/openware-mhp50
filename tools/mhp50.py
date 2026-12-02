@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Talk to the Miniware MHP50 over USB: its resident loader and application.
+"""Talk to the Miniware MHP50 over its USB serial port: its resident loader and application.
 
-  mhp50.py info                    what the plate reports (loader or app, build id)
+  mhp50.py info                    what the plate reports (loader or app, build id, what reset it last)
   mhp50.py read ADDR SIZE OUT      read memory (flash, option bytes, UID, RAM) into the file OUT
   mhp50.py spi-read ADDR SIZE OUT  app: read the external W25Q64 flash (8 MB) into the file OUT
   mhp50.py ls                      app: list the files on the plate's USB disk (name, size, profile or not)
@@ -12,193 +12,325 @@
   mhp50.py dump DIR                app: read everything worth keeping into DIR: the bootloader 0x08000000-0x0800FFFF,
                                    the option bytes, the UID and the whole W25Q64
   mhp50.py flash FILE.hex          flash the application (0x08012000-0x08052FFF only), restart it, check it runs
+  mhp50.py flash-loader FILE.hex   write the loader (0x08010000-0x08011FFF only) through the running application and
+                                   compare all 8 KB of it; the new loader runs from the next reset
   mhp50.py reset [--loader]        reset; --loader stays in the loader
   mhp50.py log [-f]                print the application log; -f keeps following it
   mhp50.py fault [--clear]         print the recorded fault; --clear forgets it
-  mhp50.py press a|b [--long]      app: press button A or B, short or long, as a hand would
+  mhp50.py press a|b [--long]      app: press button A or B, short or long (held 1000 ms), as a hand would
+  mhp50.py scpi LINE [LINE...] [-o FILE]
+                                   send lines of the command channel, one or several commands each, ';' between
+                                   them; a line with queries prints their answers one a line (a block answer its
+                                   length, the blocks themselves going to FILE), and the errors when one of them
+                                   failed; a line of commands prints the errors it left in SYSTem:ERRor?
 
-ADDR and SIZE take 0x for hexadecimal. The vendor protocol is described in fw/common/mhp50.h. The plate runs
-the loader or the application; `flash` switches to the loader by itself.
+ADDR and SIZE take 0x for hexadecimal. The plate is a serial port (CDC ACM, 1209:0003), found by its USB ids; the
+commands it answers, in the loader and in the application, are in fw/app/scpi.h. The plate runs the loader or the
+application; `flash` switches to the loader by itself, `flash-loader` to the application.
 """
 
 import argparse
 import codecs
+import re
 import struct
 import sys
 import time
 from pathlib import Path
 
-import usb.core
-import usb.util
+import serial
+import serial.tools.list_ports
+
+try:
+    # What pyserial lets out of tcgetattr when the port goes away while it is being opened (a plate re-enumerating).
+    from termios import error as TermiosError
+except ImportError:                             # Windows: pyserial does not use termios there
+    TermiosError = OSError
 
 VID = 0x1209
 PID = 0x0003                                    # USB_PID in fw/common/mhp50.h
 
-REQ_INFO = 0x00
-REQ_READ = 0x01
-REQ_ERASE = 0x02
-REQ_WRITE = 0x03
-REQ_CLEAR_FAULT = 0x04
-REQ_RESET = 0x06
-REQ_SPI_READ = 0x09
-REQ_BUTTON = 0x0A
-REQ_PUT_BEGIN = 0x0B
-REQ_PUT_DATA = 0x0C
-REQ_PUT_END = 0x0D
-REQ_FORMAT = 0x0E
-BMREQ_VENDOR_IN = 0xC0
-BMREQ_VENDOR_OUT = 0x40
-CHUNK = 64
+W25Q64_SIZE = 0x800000                          # W25Q_SIZE in fw/app/spi.h
+PUT_MAX_NAME = 64                               # DISK_PUT_MAX_NAME in fw/app/disk.h
+PUT_MAX_SIZE = 4096                             # DISK_PUT_MAX_SIZE there: as long as a profile may be
+# The longest the plate goes without a byte of an answer: a format is seven sectors of erases and page programs.
+SCPI_WAIT_S = 15.0
+SCPI_POLL_S = 0.02
+WRITE_CHUNK = 64                                # one USB packet: the answers are read between them
+LONG_PRESS_MS = 1000                            # SYSTem:KEY takes more than 700 ms for a long press
 
-MODE_LOADER = 1
-MODE_APP = 2
-MODE_NAMES = {MODE_LOADER: "loader", MODE_APP: "app"}
-W25Q64_SIZE = 0x800000
-
-# The USB disk in the W25Q64 (fw/app/spi.h): an MBR with one FAT12 partition, read by hand here.
-DISK_BASE = 0x400000
-DISK_END = 0x600000
-SECTOR = 4096
-DISK_PART_LBA = 63
-DISK_PART_SECTORS = 449
-DISK_LABEL = "MHP50_APP"
-PUT_MAX_NAME = 64                               # PUT_MAX_NAME in fw/common/mhp50.h
-PUT_MAX_SIZE = 4096                             # PUT_MAX_SIZE there: as long as a profile may be
-WRITE_WAIT_S = 5.0                              # the plate writes an uploaded file from its main loop
-FORMAT_WAIT_S = 15.0                            # seven sectors of erases and page programs
-
+# fw/common/mhp50.h
+LOADER_BASE = 0x08010000
 APP_BASE = 0x08012000
-APP_END = 0x08053000                            # the writable range is [APP_BASE, APP_END)
+APP_END = 0x08053000
 PAGE = 0x100
 IMAGE_MAGIC = 0x4D485035
-MAGIC_ADDR = APP_BASE + 4 * 7                   # APP_MAGIC_ADDR and VECTOR_ID_WORD in fw/common/mhp50.h
-ID_ADDR = APP_BASE + 4 * 8
+MAGIC_WORD, ID_WORD = 7, 8                      # VECTOR_MAGIC_WORD and VECTOR_ID_WORD
+COMMIT = 64                                     # the loader starts no application until these first bytes are in
+# Erased flash of this chip reads 0xE339E339 (fw/common/flash.c); programmed 0xFF bytes read 0xFF.
+ERASED_PAGE = bytes.fromhex("39e339e3") * (PAGE // 4)
 
 # The Miniware bootloader runs about 0.7 s (logo, authenticity check; docs/mhp50.md 1.7) before it starts the loader;
 # a hung app is reset by the watchdog within 9-16 s, and the loader stays after a watchdog reset.
 WAIT_S = 20.0
-
-# struct noinit in fw/common/mhp50.h
-NOINIT_BASE = 0x2000F800
-FAULT_ADDR = NOINIT_BASE + 0x04
-FAULT_FORMAT = "<12I"                           # magic, image_id, ipsr, sp, r0-r3, r12, lr, pc, xpsr
-FAULT_FIELDS = ("magic", "image_id", "ipsr", "sp", "r0", "r1", "r2", "r3", "r12", "lr", "pc", "xpsr")
-FAULT_MAGIC = 0x464C5421
-LOG_ADDR = NOINIT_BASE + 0x34                   # magic, head, then the buffer
-LOG_BUF_ADDR = LOG_ADDR + 8
-LOG_SIZE = 1024
-LOG_MAGIC = 0x4C4F4731
-EXCEPTION_NAMES = {2: "NMI", 3: "HardFault"}
 LOG_POLL_S = 0.2
+LOG_SIZE = 1024                                 # LOG_SIZE in fw/common/mhp50.h
+EXCEPTION_NAMES = {2: "NMI", 3: "HardFault"}
 
-# What `dump` reads: file name, request, start address, size.
+# What `dump` reads of the chip's own memory: file name, start address, size; the W25Q64 follows.
 DUMP = (
-    ("boot_08000000_0800ffff.bin", REQ_READ, 0x08000000, 0x10000),
-    ("optbytes_1ffff800_1ffff80f.bin", REQ_READ, 0x1FFFF800, 16),
-    ("uid_1ffff7e8_1ffff7f3.bin", REQ_READ, 0x1FFFF7E8, 12),
-    ("w25q64_000000_7fffff.bin", REQ_SPI_READ, 0x000000, W25Q64_SIZE),
+    ("boot_08000000_0800ffff.bin", 0x08000000, 0x10000),
+    ("optbytes_1ffff800_1ffff80f.bin", 0x1FFFF800, 16),
+    ("uid_1ffff7e8_1ffff7f3.bin", 0x1FFFF7E8, 12),
 )
+DUMP_W25Q64 = "w25q64_000000_7fffff.bin"
 
 
-def find_device():
-    return usb.core.find(idVendor=VID, idProduct=PID)
+class Gone(Exception):
+    """The port went away or stopped answering: the plate reset, was unplugged or hangs."""
 
 
-def require_device():
-    dev = find_device()
-    if dev is None:
-        sys.exit(f"no MHP50 on USB ({VID:04x}:{PID:04x}): is the loader or the app running?")
-    return dev
+# ---- The serial port -------------------------------------------------------------
 
-
-def get_info(dev):
-    raw = bytes(dev.ctrl_transfer(BMREQ_VENDOR_IN, REQ_INFO, 0, 0, 16))
-    magic, mode, protocol, _, app_base, image_id = struct.unpack("<4sBB2sII", raw)
-    if magic != b"MH50":
-        raise usb.core.USBError(f"unexpected INFO reply {raw.hex()}")
-    return {"mode": mode, "protocol": protocol, "app_base": app_base, "image_id": image_id}
-
-
-def describe(info):
-    return (f"{MODE_NAMES.get(info['mode'], info['mode'])}, protocol {info['protocol']}, "
-            f"app base 0x{info['app_base']:08X}, image id {info['image_id']}")
-
-
-def request_in(dev, request, address, length):
-    return bytes(dev.ctrl_transfer(BMREQ_VENDOR_IN, request, address & 0xFFFF, address >> 16, length))
-
-
-def read_memory(dev, start, size, request=REQ_READ, progress=None):
-    """Read size bytes from the given address in 64-byte control transfers."""
-    data = bytearray()
-    while len(data) < size:
-        address = start + len(data)
-        length = min(CHUNK, size - len(data))
-        chunk = request_in(dev, request, address, length)
-        if len(chunk) != length:
-            sys.exit(f"short read at 0x{address:08X}: got {len(chunk)} of {length} bytes")
-        data += chunk
-        if progress:
-            progress(len(data), size)
-    return bytes(data)
-
-
-def erase_page(dev, address):
-    dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_ERASE, address & 0xFFFF, address >> 16, None)
-
-
-def write_memory(dev, address, data):
-    dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_WRITE, address & 0xFFFF, address >> 16, data)
-
-
-def send_reset(dev, to_loader):
-    # The plate resets right after the status stage; an error here is checked by waiting for it to come back.
-    try:
-        dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_RESET, 1 if to_loader else 0, 0, None)
-    except usb.core.USBError:
-        pass
-
-
-# ---- Waiting for the plate -------------------------------------------------------
-
-def wait_for(mode, timeout):
-    """Return (device, info) once the plate reports the given mode; None on timeout."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        dev = find_device()
-        if dev is not None:
-            try:
-                info = get_info(dev)
-                if info["mode"] == mode:
-                    return dev, info
-            except usb.core.USBError:
-                pass                    # enumerating or resetting: try again
-            usb.util.dispose_resources(dev)
-        time.sleep(0.1)
+def find_port():
+    """The device node of the plate's serial port, None when it is not on USB."""
+    for port in serial.tools.list_ports.comports():
+        if port.vid == VID and port.pid == PID:
+            return port.device
     return None
 
 
-def acquire_loader():
-    """Get the plate into the loader whatever it runs now. Until WAIT_S: no device or no answer (a hung app,
-    with or without USB, or a re-enumeration) - wait, the watchdog resets a hung app into the loader; the app
-    answers - ask it once to reset into the loader; the loader answers - done."""
+class Scpi:
+    """The command channel on the plate's serial port (fw/app/scpi.h)."""
+
+    def __init__(self, port, wait=SCPI_WAIT_S):
+        self.port = port
+        self.wait = wait                        # the plate silent this long is an error
+        # One client at a time: two on one port would each take bytes of the other's answers.
+        try:
+            self.ser = serial.Serial(port, timeout=SCPI_POLL_S, write_timeout=wait, exclusive=True)
+        except (serial.SerialException, OSError, TermiosError) as error:
+            raise Gone(f"{port}: {error}") from error
+        self.got = bytearray()                  # read and not yet taken
+        self._drain()
+
+    def close(self):
+        try:
+            self.ser.close()
+        except (serial.SerialException, OSError):
+            pass
+
+    def _pull(self):
+        """Whatever the plate has sent, waiting SCPI_POLL_S for a byte at most; True when anything came."""
+        try:
+            data = self.ser.read(self.ser.in_waiting or 1)
+        except (serial.SerialException, OSError) as error:
+            raise Gone(f"{self.port}: {error}") from error
+        self.got += data
+        return bool(data)
+
+    def _drain(self):
+        """An answer a client before this one left unread would be taken for the answer to this one's first query."""
+        quiet = 0
+        while quiet < 3:
+            quiet = 0 if self._pull() else quiet + 1
+        self.got.clear()
+
+    def _wait(self, enough):
+        """Read until enough() is true; the plate silent for self.wait raises Gone."""
+        last = time.monotonic()
+        while not enough():
+            if self._pull():
+                last = time.monotonic()
+            elif time.monotonic() - last > self.wait:
+                raise Gone(f"the plate has not answered for {self.wait:.0f} s")
+
+    def _take(self, n, progress=None):
+        shown = [None]
+
+        def enough():
+            done = min(len(self.got), n)
+            if progress and n and done != shown[0]:
+                progress(done, n)
+                shown[0] = done
+            return len(self.got) >= n
+        self._wait(enough)
+        data = bytes(self.got[:n])
+        del self.got[:n]
+        return data
+
+    def send(self, data):
+        """Bytes into the plate's input, a packet at a time. The plate takes no command while the answer of the last
+        one waits to be read, so what it has sent is read (and kept) between the packets."""
+        for offset in range(0, len(data), WRITE_CHUNK):
+            try:
+                if self.ser.in_waiting:
+                    self.got += self.ser.read(self.ser.in_waiting)
+                self.ser.write(data[offset:offset + WRITE_CHUNK])
+            except serial.SerialTimeoutException as error:
+                raise Gone(f"the plate has taken no input for {self.wait:.0f} s") from error
+            except (serial.SerialException, OSError) as error:
+                raise Gone(f"{self.port}: {error}") from error
+
+    def command(self, text):
+        self.send(text.encode() + b"\n")
+
+    def _take_text(self):
+        """A text answer, up to the ';' outside quotes or the LF after it: (the text, the ';' or the LF)."""
+        def end():
+            quoted = False
+            for i, byte in enumerate(self.got):
+                if byte == ord('"'):
+                    quoted = not quoted
+                elif byte == ord("\n") or (byte == ord(";") and not quoted):
+                    return i
+            return None
+        self._wait(lambda: end() is not None)
+        i = end()
+        text, after = bytes(self.got[:i]), bytes(self.got[i:i + 1])
+        del self.got[:i + 1]
+        return text.decode(errors="replace"), after
+
+    def answers(self, line, progress=None):
+        """The answers of the queries of a line, in their order: a str for a text (empty for a query that failed),
+        bytes for a block."""
+        self.command(line)
+        return self.read_answers(line, progress)
+
+    def read_answers(self, what, progress=None):
+        """The answers of a line already sent."""
+        found = []
+        while True:
+            self._wait(lambda: len(self.got) >= 1)
+            if self.got[:1] != b"#":
+                text, after = self._take_text()
+                found.append(text)
+            else:
+                self._take(1)
+                digits = self._take(1)
+                if not digits.isdigit() or digits == b"0":
+                    sys.exit(f"{what}: a block with {digits!r} for its count of digits")
+                length = int(self._take(int(digits)))
+                found.append(self._take(length, progress))
+                after = self._take(1)
+            if after == b"\n":
+                return found
+            if after != b";":
+                sys.exit(f"{what}: {after!r} after a block answer")
+
+    def query(self, text, progress=None):
+        """The answer of a line of one query, as answers() gives it."""
+        found = self.answers(text, progress)
+        if len(found) != 1:
+            sys.exit(f"{text}: {len(found)} answers to one query")
+        return found[0]
+
+    def errors(self):
+        """The entries of the error queue, oldest first, up to 0,"No error"."""
+        entries = []
+        while True:
+            entry = self.query("SYST:ERR?")
+            if entry.startswith("0,"):
+                return entries
+            entries.append(entry)
+
+    def check(self, what):
+        """The errors left by what was just sent, if any, end the tool."""
+        entries = self.errors()
+        if entries:
+            sys.exit(f"{what}: " + "; ".join(entries))
+
+    def info(self):
+        """SYSTem:INFO? as a dict: MODE, IMAGE_ID (a number), RESET."""
+        info = dict(pair.split("=", 1) for pair in must_answer(self, "SYST:INFO?").split(","))
+        info["IMAGE_ID"] = int(info["IMAGE_ID"], 16)
+        return info
+
+
+def must_answer(scpi, query, progress=None):
+    """The answer of a query that has to work: one that failed ends the tool with the errors it left."""
+    answer = scpi.query(query, progress)
+    if answer == "":
+        scpi.check(query)
+        sys.exit(f"{query}: an empty answer and no error")
+    return answer
+
+
+def connect():
+    """The command channel of the plate as it runs now."""
+    port = find_port()
+    if port is None:
+        sys.exit(f"no MHP50 on USB ({VID:04x}:{PID:04x}): is the loader or the app running?")
+    try:
+        return Scpi(port)
+    except Gone as error:
+        sys.exit(str(error))
+
+
+def describe(info, port):
+    return (f"{info['MODE'].lower()}, image id {info['IMAGE_ID']} (0x{info['IMAGE_ID']:08X}), "
+            f"last reset {info['RESET'].lower()}, {port}")
+
+
+def send_reset(scpi, to_loader):
+    """The plate resets as soon as it takes the command; what follows is waiting for it to come back."""
+    try:
+        scpi.command("SYST:RES LOAD" if to_loader else "SYST:RES")
+    except Gone:
+        pass
+    scpi.close()
+
+
+def answering():
+    """(the command channel, its SYSTem:INFO?) of the plate if it is on USB and answers within a second, else None:
+    enumerating, resetting or a hung app."""
+    port = find_port()
+    if port is None:
+        return None
+    scpi = None
+    try:
+        scpi = Scpi(port, wait=1.0)
+        info = scpi.info()
+        scpi.wait = SCPI_WAIT_S
+        return scpi, info
+    except Gone:
+        if scpi is not None:
+            scpi.close()
+        return None
+
+
+def wait_for(mode, timeout):
+    """(the command channel, its SYSTem:INFO?) once the plate runs mode (LOADER or APP); None on timeout."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = answering()
+        if found is not None:
+            if found[1]["MODE"] == mode:
+                return found
+            found[0].close()
+        time.sleep(0.2)
+    return None
+
+
+def acquire(mode):
+    """The plate in mode (LOADER or APP) whatever it runs now. Until WAIT_S: no answer (a hung app, a re-enumeration)
+    - wait, the watchdog resets a hung app into the loader; the other image answers - ask it once to reset into this
+    one; this one answers - done."""
     deadline = time.monotonic() + WAIT_S
     asked = False
     while time.monotonic() < deadline:
-        dev = find_device()
-        if dev is not None:
-            try:
-                if get_info(dev)["mode"] == MODE_LOADER:
-                    return dev
-                if not asked:
-                    print("app is running: resetting into the loader")
-                    send_reset(dev, to_loader=True)
-                    asked = True
-            except usb.core.USBError:
-                pass
-            usb.util.dispose_resources(dev)
-        time.sleep(0.1)
-    sys.exit(f"the loader did not appear within {WAIT_S:.0f} s")
+        found = answering()
+        if found is not None:
+            scpi, info = found
+            if info["MODE"] == mode:
+                return found
+            if not asked:
+                print(f"the {info['MODE'].lower()} is running: resetting into the {mode.lower()}")
+                send_reset(scpi, to_loader=mode == "LOADER")
+                asked = True
+            else:
+                scpi.close()
+        time.sleep(0.2)
+    sys.exit(f"the {mode.lower()} did not appear within {WAIT_S:.0f} s")
 
 
 # ---- Intel HEX -------------------------------------------------------------------
@@ -233,7 +365,8 @@ def parse_hex(path):
 
 
 def image_pages(memory):
-    """Split the image into {page address: 256 bytes}, unused bytes 0xFF."""
+    """Split the image into {page address: 256 bytes}, unused bytes 0xFF. The 0xFF bytes are written too: erased
+    flash of this chip does not read 0xFF."""
     pages = {}
     for address, byte in memory.items():
         page = address & ~(PAGE - 1)
@@ -245,73 +378,26 @@ def image_word(memory, address):
     return struct.unpack("<I", bytes(memory[address + i] for i in range(4)))[0]
 
 
-# ---- Commands --------------------------------------------------------------------
-
-def write_page(dev, page, data, start=0):
-    """Program one erased page from byte `start` on in 64-byte chunks. The chunks of 0xFF are written too: erased
-    flash of this chip reads 0xE339, not 0xFF (fw/common/flash.c)."""
-    for offset in range(start, PAGE, CHUNK):
-        write_memory(dev, page + offset, data[offset:offset + CHUNK])
-
-
-def verify_page(dev, page, data):
-    if read_memory(dev, page, PAGE) != data:
-        sys.exit(f"verify failed at page 0x{page:08X}")
-
-
-def cmd_flash(args):
-    memory = parse_hex(args.file)
+def load_image(path, base, end):
+    """The pages of a hex image of the range [base, end) with the magic and the build id in its vector table."""
+    memory = parse_hex(path)
     if not memory:
         sys.exit("no data in the hex file")
     low, high = min(memory), max(memory) + 1
-    if low < APP_BASE or high > APP_END:
-        sys.exit(f"image 0x{low:X}-0x{high:X} is outside the writable range 0x{APP_BASE:X}-0x{APP_END:X}")
-    if not all(address + i in memory for address in (MAGIC_ADDR, ID_ADDR) for i in range(4)):
-        sys.exit(f"the image has no magic and id words at 0x{MAGIC_ADDR:X} and 0x{ID_ADDR:X}")
-    if image_word(memory, MAGIC_ADDR) != IMAGE_MAGIC:
-        sys.exit(f"the word at 0x{MAGIC_ADDR:X} is not the image magic 0x{IMAGE_MAGIC:08X}")
-    image_id = image_word(memory, ID_ADDR)
+    if low < base or high > end:
+        sys.exit(f"image 0x{low:X}-0x{high:X} is outside the writable range 0x{base:X}-0x{end:X}")
+    magic_addr, id_addr = base + 4 * MAGIC_WORD, base + 4 * ID_WORD
+    if not all(address + i in memory for address in (base, magic_addr, id_addr) for i in range(4)):
+        sys.exit(f"the image has no vector table with the magic and id words at 0x{base:X}")
+    if image_word(memory, magic_addr) != IMAGE_MAGIC:
+        sys.exit(f"the word at 0x{magic_addr:X} is not the image magic 0x{IMAGE_MAGIC:08X}")
+    image_id = image_word(memory, id_addr)
     pages = image_pages(memory)
     print(f"image: 0x{low:X}-0x{high:X}, {len(pages)} pages, id {image_id}")
-
-    dev = acquire_loader()
-    print(f"loader: {describe(get_info(dev))}")
-
-    # Erasing every page, the first one included, invalidates the old image: the loader stays put until
-    # the first 64 bytes at APP_BASE (initial SP, reset vector, magic, id) are written, last of all.
-    for page in sorted(pages):
-        erase_page(dev, page)
-    print(f"erased {len(pages)} pages")
-    rest = [page for page in sorted(pages) if page != APP_BASE]
-    for page in rest:
-        write_page(dev, page, pages[page])
-    print(f"written {len(rest)} pages")
-    for page in rest:
-        verify_page(dev, page, pages[page])
-    print(f"verified {len(rest)} pages")
-    first = pages[APP_BASE]
-    write_page(dev, APP_BASE, first, start=CHUNK)
-    if read_memory(dev, APP_BASE + CHUNK, PAGE - CHUNK) != first[CHUNK:]:
-        sys.exit(f"verify failed at page 0x{APP_BASE:08X}")
-    print("commit: initial SP, reset vector, magic and id")
-    write_memory(dev, APP_BASE, first[:CHUNK])
-    verify_page(dev, APP_BASE, first)
-
-    send_reset(dev, to_loader=False)
-    usb.util.dispose_resources(dev)
-    print("reset, waiting for the app")
-    found = wait_for(MODE_APP, WAIT_S)
-    if found is None:
-        sys.exit("the app did not appear: the plate is still in the loader or hung")
-    info = found[1]
-    if info["image_id"] != image_id:
-        sys.exit(f"the app reports image id {info['image_id']}, expected {image_id}")
-    print(f"ok: {describe(info)}")
+    return pages, image_id
 
 
-def cmd_info(_args):
-    print(describe(get_info(require_device())))
-
+# ---- Memory and flash ------------------------------------------------------------
 
 def show_progress(label, file=sys.stdout):
     def progress(done, size):
@@ -319,10 +405,118 @@ def show_progress(label, file=sys.stdout):
     return progress
 
 
-def read_to_file(dev, request, start, size, path, label):
-    data = read_memory(dev, start, size, request, show_progress(label))
+def read_memory(scpi, start, size, progress=None):
+    data = must_answer(scpi, f"MEM:READ? {start},{size}", progress)
+    if len(data) != size:
+        sys.exit(f"MEM:READ? 0x{start:08X}: {len(data)} bytes of {size}")
+    return data
+
+
+def block(data):
+    return f"#{len(str(len(data)))}{len(data)}".encode() + data
+
+
+def flash_line(scpi, what, line):
+    """One line of FLASh commands followed by SYSTem:ERRor?: the errors it left end the tool."""
+    scpi.send(line + b";SYST:ERR?\n")
+    entry = scpi.read_answers(what)
+    if len(entry) != 1 or not entry[0].startswith("0,"):
+        scpi.check(what)
+        sys.exit(f"{what}: {entry}")
+
+
+def program_page(scpi, page, data, start=0, erase=True):
+    """Erase the page (unless told not to) and program data[start:] at page + start."""
+    commands = [f"FLAS:ERAS {page}".encode()] if erase else []
+    if data is not None and start < len(data):
+        commands.append(f"FLAS:WRIT {page + start},".encode() + block(data[start:]))
+    flash_line(scpi, f"page 0x{page:08X}", b";".join(commands))
+
+
+def cmd_read(args):
+    check_range(args.addr, args.size, 1 << 32)
+    data = read_memory(connect(), args.addr, args.size, show_progress(f"0x{args.addr:08X}"))
     print()
-    Path(path).write_bytes(data)
+    Path(args.output).write_bytes(data)
+
+
+def cmd_flash(args):
+    pages, image_id = load_image(args.file, APP_BASE, APP_END)
+    scpi, info = acquire("LOADER")
+    print(f"loader: {describe(info, scpi.port)}")
+
+    # The loader starts no application whose first 64 bytes (initial SP, reset vector, magic, id) are not written:
+    # the first page is erased at once and its first bytes go in last of all.
+    rest = sorted(page for page in pages if page != APP_BASE)
+    program_page(scpi, APP_BASE, None)
+    for n, page in enumerate(rest, 1):
+        program_page(scpi, page, pages[page])
+        print(f"\rwritten {n} of {len(rest)} pages", end="", flush=True)
+    print()
+    if rest:
+        span = read_memory(scpi, rest[0], rest[-1] + PAGE - rest[0], show_progress("verify"))
+        print()
+        for page in rest:
+            if span[page - rest[0]:page - rest[0] + PAGE] != pages[page]:
+                sys.exit(f"verify failed at page 0x{page:08X}")
+    print(f"verified {len(rest)} pages")
+    first = pages.get(APP_BASE)
+    if first is None:
+        sys.exit(f"the image has no page at 0x{APP_BASE:X}")
+    program_page(scpi, APP_BASE, first, start=COMMIT, erase=False)
+    if read_memory(scpi, APP_BASE + COMMIT, PAGE - COMMIT) != first[COMMIT:]:
+        sys.exit(f"verify failed at page 0x{APP_BASE:08X}")
+    print("commit: initial SP, reset vector, magic and id")
+    flash_line(scpi, "commit", f"FLAS:WRIT {APP_BASE},".encode() + block(first[:COMMIT]))
+    if read_memory(scpi, APP_BASE, PAGE) != first:
+        sys.exit(f"verify failed at page 0x{APP_BASE:08X}")
+
+    send_reset(scpi, to_loader=False)
+    print("reset, waiting for the app")
+    found = wait_for("APP", WAIT_S)
+    if found is None:
+        sys.exit("the app did not appear: the plate is still in the loader or hung")
+    scpi, info = found
+    if info["IMAGE_ID"] != image_id:
+        sys.exit(f"the app reports image id {info['IMAGE_ID']}, expected {image_id}")
+    print(f"ok: {describe(info, scpi.port)}")
+
+
+def cmd_flash_loader(args):
+    """The loader's 32 pages through the application, which may write nothing else. The first page is erased first
+    and its initial SP goes in last: until then the Miniware bootloader, finding no valid SP, opens its DFU disk at
+    the next reset instead of starting a loader cut in half. Nothing here resets the plate."""
+    pages, image_id = load_image(args.file, LOADER_BASE, APP_BASE)
+    expected = b"".join(pages.get(page, ERASED_PAGE) for page in range(LOADER_BASE, APP_BASE, PAGE))
+    scpi, info = acquire("APP")
+    print(f"app: {describe(info, scpi.port)}")
+    old = read_memory(scpi, LOADER_BASE, APP_BASE - LOADER_BASE)
+    if old == expected:
+        print("the loader in flash is this image already")
+        return
+
+    first = pages.get(LOADER_BASE)
+    for attempt in range(3):
+        program_page(scpi, LOADER_BASE, None)
+        for page in range(LOADER_BASE + PAGE, APP_BASE, PAGE):
+            program_page(scpi, page, pages.get(page))
+        program_page(scpi, LOADER_BASE, first, start=4, erase=False)
+        flash_line(scpi, "initial SP", f"FLAS:WRIT {LOADER_BASE},".encode() + block(first[:4]))
+        now = read_memory(scpi, LOADER_BASE, APP_BASE - LOADER_BASE, show_progress("verify"))
+        print()
+        if now == expected:
+            print(f"ok: loader {image_id} written and read back, all 8 KB; it runs from the next reset")
+            return
+        bad = [LOADER_BASE + i for i in range(0, len(expected), PAGE) if now[i:i + PAGE] != expected[i:i + PAGE]]
+        print(f"attempt {attempt + 1}: {len(bad)} pages read back wrong, from 0x{bad[0]:08X}: writing again")
+    sys.exit("the loader did not read back right three times: do not reset or power the plate off, the application "
+             "still runs and can write it again")
+
+
+def cmd_info(_args):
+    scpi = connect()
+    print(describe(scpi.info(), scpi.port))
+    print(must_answer(scpi, "*IDN?"))
 
 
 def check_range(start, size, limit):
@@ -330,156 +524,89 @@ def check_range(start, size, limit):
         sys.exit(f"range 0x{start:X} + 0x{size:X} is outside 0x0-0x{limit:X}")
 
 
-def cmd_read(args):
-    check_range(args.addr, args.size, 1 << 32)
-    read_to_file(require_device(), REQ_READ, args.addr, args.size, args.output, f"0x{args.addr:08X}")
+# ---- The command channel ------------------------------------------------------------
+
+def scpi_string(text):
+    """A string argument: double quotes around it, none inside (fw/app/scpi.h)."""
+    if '"' in text:
+        sys.exit(f"{text!r}: a name with a double quote cannot be said to the plate")
+    return f'"{text}"'
+
+
+def has_query(line):
+    """Whether a command of the line, split at the ';' outside quotes, is a query: its header ends in '?'."""
+    commands, command, quoted = [], "", False
+    for ch in line:
+        if ch == ";" and not quoted:
+            commands.append(command)
+            command = ""
+            continue
+        quoted = not quoted if ch == '"' else quoted
+        command += ch
+    commands.append(command)
+    return any(c.split() and c.split()[0].endswith("?") for c in commands)
+
+
+def cmd_scpi(args):
+    scpi = connect()
+    out = open(args.output, "wb") if args.output else None
+    for line in args.lines:
+        if has_query(line):
+            found = scpi.answers(line)
+            for answer in found:
+                if isinstance(answer, bytes):
+                    if out:
+                        out.write(answer)
+                    print(f"block of {len(answer)} bytes" + (f", written to {args.output}" if out else ""))
+                else:
+                    print(answer)
+            if "" in found:
+                for entry in scpi.errors():
+                    print(entry)
+        else:
+            scpi.command(line)
+            for entry in scpi.errors():
+                print(entry)
+    if out:
+        out.close()
 
 
 def cmd_spi_read(args):
     check_range(args.addr, args.size, W25Q64_SIZE)
-    read_to_file(require_device(), REQ_SPI_READ, args.addr, args.size, args.output, f"W25Q64 0x{args.addr:06X}")
+    data = must_answer(connect(), f"SPI:READ? {args.addr},{args.size}", show_progress(f"W25Q64 0x{args.addr:06X}"))
+    print()
+    Path(args.output).write_bytes(data)
 
 
 # ---- The plate's USB disk ---------------------------------------------------------
 
-def spi_reader(dev):
-    """A reader of the disk's flash: read(address, size, progress=None)."""
-    return lambda address, size, progress=None: read_memory(dev, address, size, REQ_SPI_READ, progress)
-
-
-def short_name(entry):
-    base = entry[0:8].decode("cp437").rstrip()
-    ext = entry[8:11].decode("cp437").rstrip()
-    if entry[0] == 0x05:
-        base = "\xE5" + base[1:]
-    if entry[12] & 0x08:                        # NT flags: the base and the extension are lower case
-        base = base.lower()
-    if entry[12] & 0x10:
-        ext = ext.lower()
-    return base + ("." + ext if ext else "")
-
-
-def lfn_checksum(entry):
-    total = 0
-    for byte in entry[0:11]:
-        total = (((total & 1) << 7) + (total >> 1) + byte) & 0xFF
-    return total
-
-
-def parse_root(root):
-    """[{name, short, size, cluster, is_dir}] of the root directory, the label of the volume (or None)."""
+def catalog(scpi):
+    """(used bytes, free bytes, [(name, size)]) of the root directory, from MMEMory:CATalog?."""
+    text = must_answer(scpi, "MMEM:CAT?")
+    used, free = (int(n) for n in text.split(",", 2)[:2])
     files = []
-    label = None
-    parts = {}                                  # sequence number -> 13 UTF-16 code units of the pending long name
-    check = None
-    for offset in range(0, len(root), 32):
-        entry = root[offset:offset + 32]
-        if entry[0] == 0x00:
-            break
-        if entry[0] == 0xE5:
-            parts = {}
-            continue
-        if entry[11] == 0x0F:
-            if entry[0] & 0x40:
-                parts = {}
-            parts[entry[0] & 0x3F] = entry[1:11] + entry[14:26] + entry[28:32]
-            check = entry[13]
-            continue
-        short = short_name(entry)
-        if entry[11] & 0x08:
-            label = entry[0:11].decode("cp437").rstrip()
-        else:
-            name = short
-            if parts and check == lfn_checksum(entry):
-                raw = b"".join(parts[n] for n in sorted(parts))
-                name = raw.decode("utf-16-le").split("\x00")[0]
-            files.append({"name": name, "short": short, "size": struct.unpack_from("<I", entry, 28)[0],
-                          "cluster": struct.unpack_from("<H", entry, 26)[0], "is_dir": bool(entry[11] & 0x10)})
-        parts = {}
-    return files, label
+    for entry in re.findall(r'"([^"]*)"', text):
+        name, _, size = entry.rsplit(",", 2)
+        files.append((name, int(size)))
+    return used, free, files
 
 
-def mount(read):
-    """Check the geometry of the disk against what the firmware and the stock volume have, read the FAT and the
-    root directory. Returns a volume: {read, fat, data (address of cluster 2), clusters, files, label}."""
-    def fail(what):
-        sys.exit(f"the disk is not the expected MHP50 volume: {what}")
-
-    mbr = read(DISK_BASE, SECTOR)
-    if mbr[510:512] != b"\x55\xAA":
-        fail("no MBR signature at 0x%X" % DISK_BASE)
-    ptype, lba, count = mbr[450], *struct.unpack_from("<II", mbr, 454)
-    if (ptype, lba, count) != (0x01, DISK_PART_LBA, DISK_PART_SECTORS):
-        fail(f"partition type {ptype:#x}, start {lba}, {count} sectors; expected 0x1, {DISK_PART_LBA}, "
-             f"{DISK_PART_SECTORS}")
-    part = DISK_BASE + lba * SECTOR
-    bpb = read(part, SECTOR)
-    (sector, per_cluster, reserved, fats, root_entries, total, _media, fat_sectors) = struct.unpack_from(
-        "<HBHBHHBH", bpb, 11)
-    if (sector, per_cluster, reserved, fats, fat_sectors, root_entries, total) != (
-            SECTOR, 1, 1, 1, 1, 512, DISK_PART_SECTORS):
-        fail(f"BPB has BytsPerSec {sector}, SecPerClus {per_cluster}, RsvdSecCnt {reserved}, NumFATs {fats}, "
-             f"FATSz16 {fat_sectors}, RootEntCnt {root_entries}, TotSec16 {total}")
-    root_sectors = root_entries * 32 // SECTOR
-    first_data = reserved + fats * fat_sectors + root_sectors
-    if part + total * SECTOR > DISK_END:
-        fail("the partition runs past the end of the disk")
-    fat = read(part + reserved * SECTOR, fat_sectors * SECTOR)
-    root = read(part + (reserved + fats * fat_sectors) * SECTOR, root_sectors * SECTOR)
-    files, label = parse_root(root)
-    if label != DISK_LABEL:                     # the label is the volume entry of the root directory; the BPB says NO NAME
-        fail(f"label {label!r}, expected {DISK_LABEL}")
-    return {"read": read, "fat": fat, "data": part + first_data * SECTOR, "clusters": total - first_data,
-            "files": files, "label": label}
-
-
-def fat_next(volume, cluster):
-    offset = cluster + cluster // 2
-    value = volume["fat"][offset] | (volume["fat"][offset + 1] << 8)
-    return value >> 4 if cluster & 1 else value & 0xFFF
-
-
-def read_file(volume, entry, progress=None):
-    total = entry["size"]
-    data = bytearray()
-    cluster = entry["cluster"]
-    while len(data) < total:
-        if not 2 <= cluster < volume["clusters"] + 2:
-            sys.exit(f"{entry['name']}: the cluster chain breaks at cluster {cluster} after {len(data)} bytes")
-        length = min(SECTOR, total - len(data))
-        done = len(data)
-        data += volume["read"](volume["data"] + (cluster - 2) * SECTOR, length,
-                               (lambda n, _size: progress(done + n, total)) if progress else None)
-        cluster = fat_next(volume, cluster)
-    return bytes(data)
-
-
-def is_profile(entry):
-    name = entry["name"]
-    return not entry["is_dir"] and name.lower().endswith(".gcode") and not name.startswith("._")
+def is_profile(name):
+    return name.lower().endswith(".gcode") and not name.startswith("._")
 
 
 def cmd_ls(_args):
-    volume = mount(spi_reader(require_device()))
-    print(f"volume {volume['label']}")
+    used, free, files = catalog(connect())
+    print(f"{used} bytes used, {free} free")
     print(f"{'size':>9}  profile  name")
-    for entry in volume["files"]:
-        size = "<dir>" if entry["is_dir"] else str(entry["size"])
-        print(f"{size:>9}  {'yes' if is_profile(entry) else 'no':<7}  {entry['name']}")
+    for name, size in files:
+        print(f"{size:>9}  {'yes' if is_profile(name) else 'no':<7}  {name}")
 
 
 def cmd_get(args):
-    volume = mount(spi_reader(require_device()))
-    wanted = args.name.lower()
-    found = [e for e in volume["files"] if wanted in (e["name"].lower(), e["short"].lower())]
-    if not found:
-        sys.exit(f"no file {args.name!r} in the root directory of the disk (see `ls`)")
-    if found[0]["is_dir"]:
-        sys.exit(f"{found[0]['name']!r} is a directory")
-    entry = found[0]
-    data = read_file(volume, entry, show_progress(entry["name"], sys.stderr) if entry["size"] else None)
-    if entry["size"]:
-        print(file=sys.stderr)
+    scpi = connect()
+    data = must_answer(scpi, f"MMEM:DATA? {scpi_string(args.name)}", show_progress(args.name, sys.stderr))
+    print(file=sys.stderr)
     if args.output:
         Path(args.output).write_bytes(data)
     else:
@@ -487,112 +614,64 @@ def cmd_get(args):
         sys.stdout.buffer.flush()
 
 
-def wait_for_volume(dev, wanted, deadline_s=WRITE_WAIT_S, settle_s=0.0):
-    """The volume once wanted(it) is true; None if it never is before the deadline. The plate writes the disk from its
-    main loop, a moment after it has answered the request that asked for it, so the first read waits settle_s for that
-    to start; a volume read in the middle of a write does not look like a volume at all, and a plate busy erasing does
-    not answer its control requests either: all of that is only "not yet" here."""
-    time.sleep(settle_s)
-    deadline = time.monotonic() + deadline_s
-    last = None
-    while True:
-        try:
-            volume = mount(spi_reader(dev))
-            if wanted(volume):
-                return volume
-        except (SystemExit, usb.core.USBError) as e:
-            last = e                    # a volume caught half rewritten, or a plate with no time to answer
-        if time.monotonic() >= deadline:
-            if last is not None:
-                print("the last look at the volume said: %s" % last, file=sys.stderr)
-            return None
-        time.sleep(0.2)
-
-
-def fat_free(volume):
-    """How many of the volume's clusters its FAT says nobody is using."""
-    return sum(1 for c in range(2, volume["clusters"] + 2) if fat_next(volume, c) == 0)
-
-
 def cmd_put(args):
     data = Path(args.file).read_bytes()
-    name = (args.name or Path(args.file).name).encode()
-    if not 0 < len(name) <= PUT_MAX_NAME:
+    name = args.name or Path(args.file).name
+    if not 0 < len(name.encode()) <= PUT_MAX_NAME:
         sys.exit(f"the name is empty or longer than {PUT_MAX_NAME} bytes")
     if len(data) > PUT_MAX_SIZE:
         sys.exit(f"{args.file}: {len(data)} bytes, more than the {PUT_MAX_SIZE} the plate takes")
-    dev = require_device()
-    shown = name.decode(errors="replace")
-    # The plate stalls every one of these while a run is going or while it is in the disk mode, and says so in its log.
-    try:
-        dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_PUT_BEGIN, 0, 0, name)
-        for offset in range(0, len(data), CHUNK):
-            dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_PUT_DATA, offset & 0xFFFF, offset >> 16,
-                              data[offset:offset + CHUNK])
-        dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_PUT_END, len(data) & 0xFFFF, len(data) >> 16, None)
-    except usb.core.USBError:
-        sys.exit(f"{shown}: the plate refused the upload: a run is going, the plate is in its disk mode, "
-                 "or the name will not do; see `log`")
-    # The plate takes the request but writes the file afterwards: read the volume back rather than trust the request.
-    there = wait_for_volume(dev, lambda volume: any(
-        e["name"].encode() == name and e["size"] == len(data) and not e["is_dir"] for e in volume["files"]))
-    if there is None:
-        sys.exit(f"{shown}: the plate took the {len(data)} bytes but the file is not on the disk; see `log`")
-    print(f"{shown}: {len(data)} bytes on the disk")
+    scpi = connect()
+    # The plate writes the file before it takes the next command, so the error queue right after says whether it is
+    # on the disk: refused while a run goes or in the disk mode, or a name it will not take.
+    scpi.send(f"MMEM:DATA {scpi_string(name)},".encode() + block(data) + b"\n")
+    scpi.check(name)
+    print(f"{name}: {len(data)} bytes on the disk")
 
 
 def cmd_format(args):
     if not args.delete_all_files:
         sys.exit("format destroys every file on the plate's disk: pass --delete-all-files to go ahead")
-    dev = require_device()
-    try:
-        dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_FORMAT, 0, 0, None)
-    except usb.core.USBError:
-        sys.exit("the plate refused the format: a run is going or the plate is in its disk mode; see `log`")
-    # An empty root directory is not enough: the FAT is what tells a formatted volume from one whose files were
-    # merely deleted, and it is read back here rather than taken from the geometry of the disk.
-    volume = wait_for_volume(dev, lambda v: not v["files"] and fat_free(v) == v["clusters"],
-                             deadline_s=FORMAT_WAIT_S, settle_s=1.0)
-    if volume is None:
-        sys.exit("the disk still has files, or clusters its FAT calls taken; see `log`")
-    print(f"volume {volume['label']}: empty, all {volume['clusters']} clusters free in the FAT")
+    scpi = connect()
+    scpi.command("MMEM:INIT")
+    scpi.check("MMEM:INIT")
+    used, free, files = catalog(scpi)
+    if files or used:
+        sys.exit(f"the disk still has {len(files)} files and {used} bytes used")
+    print(f"the disk is empty, {free} bytes free")
 
 
 def cmd_dump(args):
-    dev = require_device()
+    scpi = connect()
     out_dir = Path(args.dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    for name, request, start, size in DUMP:
-        read_to_file(dev, request, start, size, out_dir / name, name)
+    for name, start, size in DUMP:
+        data = read_memory(scpi, start, size, show_progress(name))
+        print()
+        (out_dir / name).write_bytes(data)
+    data = must_answer(scpi, f"SPI:READ? 0,{W25Q64_SIZE}", show_progress(DUMP_W25Q64))
+    print()
+    (out_dir / DUMP_W25Q64).write_bytes(data)
     print(f"written to {out_dir}")
 
 
 def cmd_reset(args):
-    dev = require_device()
-    send_reset(dev, to_loader=args.loader)
-    usb.util.dispose_resources(dev)
-    mode = MODE_LOADER if args.loader else MODE_APP
+    scpi = connect()
+    send_reset(scpi, to_loader=args.loader)
+    mode = "LOADER" if args.loader else "APP"
     found = wait_for(mode, WAIT_S)
     if found is None:
-        sys.exit(f"the {MODE_NAMES[mode]} did not appear within {WAIT_S:.0f} s")
-    print(describe(found[1]))
+        sys.exit(f"the {mode.lower()} did not appear within {WAIT_S:.0f} s")
+    print(describe(found[1], found[0].port))
 
 
-def read_log_head(dev):
-    """Total bytes written to the log ring, None while the application has not set it up since power-on."""
-    magic, head = struct.unpack("<II", read_memory(dev, LOG_ADDR, 8))
-    return head if magic == LOG_MAGIC else None
-
-
-def read_log_bytes(dev, start, end):
-    """The log bytes numbered [start, end) since the ring was emptied; end - start <= LOG_SIZE."""
-    data = b""
-    while start != end:
-        offset = start % LOG_SIZE
-        length = min(end - start, LOG_SIZE - offset)
-        data += read_memory(dev, LOG_BUF_ADDR + offset, length)
-        start += length
-    return data
+def new_text(shown, text):
+    """What of text has not been shown yet: text starts with lines already shown when it overlaps the end of shown
+    (LOG? after a reconnect gives the whole ring again, after LOG:ALL? what came since the pipe's last LOG?)."""
+    for k in range(min(len(shown), len(text)), 0, -1):
+        if shown.endswith(text[:k]):
+            return text[k:]
+    return text
 
 
 def cmd_log(args):
@@ -603,61 +682,57 @@ def cmd_log(args):
         sys.stdout.flush()
 
     if not args.follow:
-        dev = require_device()
-        head = read_log_head(dev)
-        if head is None:
-            sys.exit("no log in the plate RAM: the application has not started since power-on")
-        show(read_log_bytes(dev, max(head - LOG_SIZE, 0), head))
+        show(must_answer(connect(), "LOG:ALL?"))
         return
     # The plate may be hung or resetting right now: every read, the first one too, is in the retry loop.
-    dev = None
-    seen = None                             # None: nothing shown yet, start with the last LOG_SIZE bytes
+    scpi = None
+    shown = None                            # None: nothing shown yet, start with the whole ring
     try:
         while True:
             try:
-                if dev is None:
-                    dev = find_device()
-                if dev is not None:
-                    head = read_log_head(dev)
-                    if head is not None:
-                        if seen is None or head < seen:     # first read, or a power cycle emptied the ring
-                            seen = 0
-                        seen = max(seen, head - LOG_SIZE)
-                        show(read_log_bytes(dev, seen, head))
-                        seen = head
-            except usb.core.USBError:       # resetting or gone: look for it again
-                if dev is not None:
-                    usb.util.dispose_resources(dev)
-                dev = None
+                if scpi is None:
+                    port = find_port()
+                    scpi = Scpi(port) if port is not None else None
+                if scpi is not None:
+                    text = scpi.query("LOG:ALL?" if shown is None else "LOG?")
+                    text = new_text(shown or b"", text)
+                    show(text)
+                    shown = ((shown or b"") + text)[-2 * LOG_SIZE:]
+            except Gone:                    # resetting or gone: look for it again
+                if scpi is not None:
+                    scpi.close()
+                scpi = None
             time.sleep(LOG_POLL_S)
     except KeyboardInterrupt:
         pass
 
 
 def cmd_fault(args):
-    dev = require_device()
-    raw = read_memory(dev, FAULT_ADDR, struct.calcsize(FAULT_FORMAT))
-    record = dict(zip(FAULT_FIELDS, struct.unpack(FAULT_FORMAT, raw)))
-    if record["magic"] != FAULT_MAGIC:
+    scpi = connect()
+    text = scpi.query("SYST:FAUL?")
+    if text == "":
+        scpi.check("SYST:FAUL?")
         print("no fault recorded")
         return
-    name = EXCEPTION_NAMES.get(record["ipsr"], f"exception {record['ipsr']}")
-    flashed = struct.unpack("<I", read_memory(dev, ID_ADDR, 4))[0]
-    age = "the image in flash now" if record["image_id"] == flashed else f"not the image in flash now ({flashed})"
-    print(f"fault: {name} in image {record['image_id']}, {age}")
-    for field in FAULT_FIELDS[3:]:
-        print(f"  {field:<4} 0x{record[field]:08X}")
+    record = dict(pair.split("=", 1) for pair in text.split(","))
+    image_id, ipsr = int(record.pop("IMAGE_ID"), 16), int(record.pop("IPSR"))
+    name = EXCEPTION_NAMES.get(ipsr, f"exception {ipsr}")
+    flashed = struct.unpack("<I", read_memory(scpi, APP_BASE + 4 * ID_WORD, 4))[0]
+    age = "the image in flash now" if image_id == flashed else f"not the image in flash now ({flashed})"
+    print(f"fault: {name} in image {image_id}, {age}")
+    for field, value in record.items():
+        print(f"  {field.lower():<4} 0x{value}")
     if args.clear:
-        dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_CLEAR_FAULT, 0, 0, None)
+        scpi.command("SYST:FAUL:CLE")
+        scpi.check("SYST:FAUL:CLE")
         print("cleared")
 
 
-BUTTON_EVENTS = {("a", False): 0x01, ("a", True): 0x02, ("b", False): 0x04, ("b", True): 0x08}     # BUTTON_* in fw/app/buttons.h
-
-
 def cmd_press(args):
-    dev = require_device()
-    dev.ctrl_transfer(BMREQ_VENDOR_OUT, REQ_BUTTON, BUTTON_EVENTS[(args.button, args.long)], 0, None)
+    scpi = connect()
+    command = f"SYST:KEY {args.button.upper()}" + (f",{LONG_PRESS_MS}" if args.long else "")
+    scpi.command(command)
+    scpi.check(command)
 
 
 def number(text):
@@ -693,6 +768,9 @@ def main():
     flash = sub.add_parser("flash")
     flash.add_argument("file")
     flash.set_defaults(func=cmd_flash)
+    flash_loader = sub.add_parser("flash-loader")
+    flash_loader.add_argument("file")
+    flash_loader.set_defaults(func=cmd_flash_loader)
     reset = sub.add_parser("reset")
     reset.add_argument("--loader", action="store_true", help="stay in the loader")
     reset.set_defaults(func=cmd_reset)
@@ -706,11 +784,15 @@ def main():
     press.add_argument("button", choices=("a", "b"))
     press.add_argument("--long", action="store_true", help="a long press")
     press.set_defaults(func=cmd_press)
+    scpi = sub.add_parser("scpi")
+    scpi.add_argument("lines", nargs="+", metavar="LINE", help="a line of fw/app/scpi.h, without its LF")
+    scpi.add_argument("-o", "--output", help="write the block answers here, one after another")
+    scpi.set_defaults(func=cmd_scpi)
     args = parser.parse_args()
     try:
         args.func(args)
-    except usb.core.USBError as error:
-        sys.exit(f"USB error: {error}")
+    except Gone as error:
+        sys.exit(str(error))
 
 
 if __name__ == "__main__":
