@@ -5,7 +5,8 @@
  * gcode.js checks it as the plate does). Every command the plate runs is a card, a sentence with its fields in it;
  * the name, the tolerance and the settles are the fields of the program at the top. Save writes the file
  * (MMEMory:DATA, then SYSTem:ERRor?), Run starts it (PROGram:RUN), saving it first when it has changes; what the plate
- * refuses stands over them in its own words. Leaving with changes not saved asks first.
+ * refuses stands over them in its own words. Export downloads the program as a .gcode file to the phone. Leaving with
+ * changes not saved asks first.
  */
 
 import { MAX_STEPS, MAX_TEXT, KIND, maxDcOf } from '../gcode.js';
@@ -639,6 +640,16 @@ export function editorPage(link, name, text, { isNew = false, onSaved = () => {}
         renderActions();
     }
 
+    /* The program as the editor has it, changes not saved included, as a file in the phone's downloads. */
+    function exportFile() {
+        /* octet-stream: with text/plain a browser may add .txt to the name */
+        const url = URL.createObjectURL(new Blob([bytesOf(prog)], { type: 'application/octet-stream' }));
+
+        h('a', { href: url, download: name }).click();
+        /* the download takes the blob after the click returns, iOS only after its "Download?" is answered */
+        setTimeout(() => URL.revokeObjectURL(url), 40000);
+    }
+
     /* Closing or reloading the page with changes not saved: the browser asks. */
     const onUnload = (e) => {
         if (dirty()) {
@@ -652,6 +663,7 @@ export function editorPage(link, name, text, { isNew = false, onSaved = () => {}
 
     return {
         title: name,
+        action: h('button', { textContent: 'Export', onclick: exportFile }),
         element: h('div', { className: 'editor' },
             banner,
             chart,

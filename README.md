@@ -48,9 +48,10 @@ page is the plate's temperature, setpoint and power with the words of its screen
 start/stop; swiping shows the run's plan against the temperature and the power with the USB-PD contract. The
 profiles on the plate's disk open in an editor that shows each line as a card (ramp, hold, wait, fan, LED, beep) and
 the whole as text, draws the plan as it is edited and points at the lines the plate would refuse; from there they
-are saved back and run. `?demo=idle` at the end of the address (or `heat`, `prog`, `end` for a plate caught in the
-middle of something) runs it against a made-up plate, and `make web` serves
-it from a checkout on http://localhost:8000.
+are saved back and run. A `.gcode` file on the phone goes onto the plate's disk with Import, and Export in the editor
+saves a profile to the phone. `?demo=idle` at the end of the address (or `heat`, `prog`, `end` for a plate caught in
+the middle of something; the screen before connecting links to all four) runs it against a made-up plate, and
+`make web` serves it from a checkout on http://localhost:8000.
 
 The plate takes the same text commands over Bluetooth and over USB, in the shape of SCPI: `*IDN?`, `MEAS?`,
 `TEMP 180`, `HEAT ON`, `MMEM:CAT?`... The list, with the answers and the errors, is in

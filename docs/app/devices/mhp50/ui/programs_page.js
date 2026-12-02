@@ -2,11 +2,12 @@
  * The programs page: the .gcode files of the plate's disk (MMEMory:CATalog?, without the ._ files a Mac leaves), each
  * with the name its P001 gives and the time it plans, or the words the plate would refuse it with; those come from
  * reading every file once (MMEMory:DATA?), one after the other, after the list shows. A file opens in the editor;
- * New starts one from a short program, Copy writes a file again under another name, Delete takes it off the disk
- * after asking. What the plate refuses (during a run, in the disk mode) stands over the list in its own words.
+ * New starts one from a short program, Import writes a file from the phone to the disk, Copy writes a file again under
+ * another name, Delete takes it off the disk after asking. What the plate refuses (during a run, in the disk mode)
+ * stands over the list in its own words.
  */
 
-import { check, maxDcOf } from '../gcode.js';
+import { MAX_TEXT, check, maxDcOf } from '../gcode.js';
 import { PlateError } from '../link.js';
 import { cmd, programFiles, writeLine } from '../protocol.js';
 import { h } from './dom.js';
@@ -61,6 +62,12 @@ export function programsPage(link, open) {
     const notice = h('p', { className: 'notice' });
     const list = h('ul', { className: 'list programs' });
     const disk = h('p', { className: 'disk' });
+    /* without accept Chrome on Android offers the camera too and asks for its permission; a phone keeps a .gcode file
+       as application/octet-stream, a type it has no name for */
+    const picker = h('input', {
+        type: 'file', accept: '.gcode,application/octet-stream', hidden: true, onchange: () => importFile(),
+    });
+    const importButton = h('button', { textContent: 'Import', onclick: () => picker.click() });
     const cache = new Map();            /* name -> { size, text, words, title, ms } of the file as last read */
     let reading = false;
     let words = '';
@@ -151,8 +158,9 @@ export function programsPage(link, open) {
         }
     }
 
-    async function copyFile(name) {
-        const typed = window.prompt(`Copy ${name} as`, name.replace(/\.gcode$/i, ' copy.gcode'));
+    /* Asks for a file name (question, suggested) and writes what get() gives under it; done(name) is the line after. */
+    async function writeAs(question, suggested, get, done) {
+        const typed = window.prompt(question, suggested);
 
         if (typed === null) {
             return;
@@ -166,16 +174,42 @@ export function programsPage(link, open) {
         if (exists(n.name) && !window.confirm(`${n.name} is on the plate already. Replace it?`)) {
             return;
         }
+        /* the link went while the picker or a question was up: a command now would wait and go out on the next link */
+        if (!ls.linked) {
+            say('No link');
+            return;
+        }
         try {
-            const bytes = await bytesOf(name);
+            const bytes = await get();
 
             await link.command(writeLine(n.name, bytes));
             remember(n.name, bytes);
-            say(`Copied to ${n.name}.`, true);
+            say(done(n.name), true);
         } catch (e) {
             say(e.message);
         }
         link.readCatalog();
+    }
+
+    function copyFile(name) {
+        writeAs(`Copy ${name} as`, name.replace(/\.gcode$/i, ' copy.gcode'), () => bytesOf(name),
+            (n) => `Copied to ${n}.`);
+    }
+
+    /* A file the phone picked, written to the plate's disk as it is. */
+    function importFile() {
+        const file = picker.files[0];
+
+        picker.value = '';              /* the same file picked again fires change again */
+        if (!file) {
+            return;
+        }
+        if (file.size > MAX_TEXT) {
+            say(`The plate takes files of at most ${MAX_TEXT} bytes; ${file.name} has ${file.size}.`);
+            return;
+        }
+        writeAs(`Import ${file.name} as`, file.name, async () => new Uint8Array(await file.arrayBuffer()),
+            (n) => `Imported as ${n}.`);
     }
 
     async function deleteFile(name) {
@@ -196,8 +230,9 @@ export function programsPage(link, open) {
 
     page = {
         title: 'Programs',
-        action: h('button', { textContent: 'New', onclick: newFile }),
-        element: h('div', { className: 'programs-page' }, notice, list, disk),
+        action: h('div', { className: 'actions-head' },
+            importButton, h('button', { textContent: 'New', onclick: newFile })),
+        element: h('div', { className: 'programs-page' }, notice, list, disk, picker),
 
         /* A file the editor saved: the list knows its text without reading it. */
         saved(name, bytes) {
@@ -213,6 +248,7 @@ export function programsPage(link, open) {
 
             notice.textContent = words;
             notice.classList.toggle('ok', wordsOk);
+            importButton.disabled = !ls.linked;
             disk.textContent = ls.catalog && ls.linked
                 ? `${Math.round(ls.catalog.free / 1024)} KiB free on the plate’s disk` : '';
             if (key !== shownKey) {
