@@ -30,7 +30,7 @@ enum ui_input {
 struct ui_status {
     enum ui_run run;
     struct module module;                   /* in the socket, as the last reading of the sensors found it */
-    bool temp_known;                        /* a plate is in the socket: the glass shows its temperature */
+    bool temp_known;                        /* a plate is in the socket, or an adapter whose tip reads: the glass shows its temperature */
     int16_t temp_dc;                        /* the plate, 0.1 C */
     bool heating;                           /* the regulator drives the plate to setpoint_dc (no K201 wait) */
     int16_t setpoint_dc;

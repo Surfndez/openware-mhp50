@@ -366,15 +366,15 @@ static void manual_no_plate(void)
     screen_draw(&s);
 }
 
-/* "Температура вручную, надет паяльник": a tip whose temperature is not read yet cannot heat. */
+/* "Температура вручную, надет паяльник": an iron reads its tip and heats to 300 C, its class capping the watts. */
 static void manual_iron(void)
 {
     struct screen s = {
-        .id = SCREEN_MANUAL,
-        .title = "Manual heating", .title_right = "SA115", .title_color = LCD_YELLOW,
-        .msg = "This tip cannot heat yet", .msg_color = LCD_WHITE,
-        .power_shown = true, .power_w = 0, .power_max_w = 0, .power_from_usb = true,
-        .set_dc = 3000,
+        .id = SCREEN_MANUAL, .can_start = true,
+        .title = "Manual heating", .title_right = "SA210", .title_color = LCD_YELLOW,
+        .msg = "Ready to heat", .msg_color = LCD_WHITE,
+        .plate_known = true, .plate_dc = 251, .set_dc = 3000,
+        .power_shown = true, .power_w = 0, .power_max_w = 60,
     };
 
     screen_draw(&s);

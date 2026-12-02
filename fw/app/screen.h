@@ -90,7 +90,7 @@ struct screen {
     uint16_t msg_color;         /* LCD_WHITE; LCD_GREEN when it is there, LCD_RED on a fault */
 
     /* The big temperature (SCREEN_MANUAL, SCREEN_RUN, SCREEN_END). */
-    bool plate_known;           /* false: dashes, because there is nothing to measure (no plate, a soldering iron) */
+    bool plate_known;           /* false: dashes, because there is nothing to measure (no plate or tip, or a tip code that is no temperature) */
     int16_t plate_dc;           /* the plate now, 0.1 C */
 
     /* The watts beside it (SCREEN_MANUAL, SCREEN_RUN): what the plate takes now and what the input allows. */

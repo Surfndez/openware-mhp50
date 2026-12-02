@@ -32,7 +32,23 @@ struct module {
     char name[MODULE_NAME_LEN + 1u];        /* a plate with name_valid: the name from its EEPROM */
 };
 
-/* PB12, the module's 1-Wire line, released (open drain, high); the CRC unit clocked. adc_init first. */
+/* What PB12 and PA3 are driven to, the stock's module_lines_mode 0x08015A12. PB12 high puts the id resistor on PA3,
+ * PB12 low the module NTC. */
+enum lines_mode {
+    LINES_RES = 0,                          /* PB12 push-pull high, PA3 out low: the resistance, V2 */
+    LINES_TIP = 1,                          /* PB12 push-pull high, PA3 out high: the tip thermocouple, V1 */
+    LINES_NTC = 2,                          /* PB12 push-pull low, PA3 analog: the module NTC, the cold junction */
+    LINES_REST = 3,                         /* PB12 open drain high, PA3 analog: 1-Wire at rest, a plate's line */
+    LINES_ID = 4,                           /* PB12 push-pull high, PA3 analog: the adapter's id code */
+};
+
+/* Drive the two lines as the mode says, then wait 2 ms. The mode stays until the next call. */
+void module_lines_mode(unsigned mode);
+
+/* The mode last set: what a reading that borrows the lines goes back to. */
+unsigned module_lines_get(void);
+
+/* The lines in LINES_REST (PB12 open drain, high); the CRC unit clocked. adc_init first. */
 void module_init(void);
 
 /*
@@ -53,5 +69,28 @@ int32_t module_ntc_dc(uint16_t code);
  * same number.
  */
 int32_t module_plate_dc(uint8_t subtype, uint16_t code, int32_t ntc_dc);
+
+/* An adapter's tip reading: usable, or why not. Above the parabola's top the reading falls as the tip heats, so a code
+ * there is not a temperature. */
+enum tip_state {
+    TIP_OK,
+    TIP_ABOVE_PEAK,                         /* above the class's top code */
+    TIP_FAULT,                              /* PC5 4001 or more: open, as plate_tc_to_temp reads it */
+    TIP_SHORT,                              /* ours: the reading comes out below -40.0 C, a shorted sensor */
+};
+
+struct tip_reading {
+    uint16_t pc5;                           /* the mean code of the thermocouple amplifier */
+    int32_t ntc_dc;                         /* the module NTC, 0.1 deg C: the cold junction */
+    int32_t dc;                             /* the tip, 0.1 deg C; 500.0 whenever state is not TIP_OK */
+    enum tip_state state;
+};
+
+/*
+ * Read the tip of the class cls (SA80 to SA245): PC5 in LINES_TIP, then the module NTC in LINES_NTC, where the lines
+ * are left, as the stock leaves them for the burst that follows. The reading is the quadratic polynomial of the class
+ * plus the NTC and SETTING_TIP_OFFSET_DC, that 500.0 aside. About 12 ms.
+ */
+void module_adapter_read(uint8_t cls, struct tip_reading *r);
 
 #endif

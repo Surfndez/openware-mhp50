@@ -18,13 +18,16 @@
  *
  * A plate heats in both modes through the stock's regulator (regulator.c) and heater (heater.c): to the constant
  * temperature with the boost of the stock's Heat, or to the profile's setpoint without it, off during a K201 wait.
- * A start is not offered at all when the screen already knows it cannot work -- nothing in the socket, an adapter,
- * the USB-C input, VIN below 8 V, a program that did not parse or asks for more than this plate can do -- and the
- * reason stands in the message bar instead. The two refusals found only in the moment of the start, the tilt sensor
- * and the heater resistance measured in idle, come back as a red message. The stock's protections stop the run and
- * give it the screen of docs/UI.md 5: no plate (the thermocouple open, or R outside 2.00-7.00 ohm), the plate tilted,
- * the module body above 80 C, VIN below 8 V twice or below 4.5 V once; so do a module lost or changed and a tilt
- * sensor that stops answering. The stock's TIME OVER is left out by the owner's choice: constant temperature heats
+ * A soldering iron adapter heats to the constant temperature only, by the regulator of its own, to 400 C; a program
+ * does not start on it. A start is not offered at all when the screen already knows it cannot work -- nothing in the
+ * socket, a tip that does not read, the USB-C input, VIN below 8 V, a program that did not parse or asks for more than
+ * this plate can do or is selected with an adapter in the socket -- and the reason stands in the message bar instead.
+ * The two refusals found only in the moment of the start, the tilt sensor and the heater resistance measured in idle,
+ * come back as a red message. The stock's protections stop the run and give it the screen of docs/UI.md 5: no plate
+ * (the thermocouple open, or R outside 2.00-7.00 ohm), the plate tilted, the module body above 80 C, VIN below 8 V
+ * twice or below 4.5 V once; so do a module lost or changed and a tilt sensor that stops answering. An adapter has the
+ * same for the tip: R outside 2.00-7.00 ohm in one measurement of the run, PC5 open twice running, and, ours, a PC5 so
+ * high that the reading no longer rises with the heat. The stock's TIME OVER is left out by the owner's choice: constant temperature heats
  * until it is stopped (docs/SPEC.md 1). A stop, the end of a profile or a fault turns the heater off at once.
  *
  * The screen goes into the text log in the noinit RAM ring as one line whenever it changes, the regulator a line
@@ -191,7 +194,9 @@ enum ui_state { UI_IDLE, UI_RUNNING };
 /* What the last read_sensors() read. */
 static struct {
     struct module m;
-    int32_t plate_dc;                       /* 0.1 C, meaningful for a plate only */
+    int32_t temp_dc;                        /* 0.1 C, the plate's or the adapter tip's; meaningful with temp_known */
+    bool temp_known;                        /* a plate, or an adapter whose tip reading is a temperature */
+    enum tip_state tip;                     /* an adapter: why the tip reading is not, when it is not */
     int32_t ntc_dc;
     int32_t mcu_c;
     uint16_t pa2, pa3, pc3, pc5, pb0;
@@ -299,10 +304,10 @@ static void clamp_hold(void)
     hold_dc = hold_dc < MIN_DC ? MIN_DC : hold_dc > max_dc() ? max_dc() : hold_dc;
 }
 
-/* The plate temperature for the profile runner; an adapter has no reading yet. */
+/* The plate or tip temperature for the profile runner; 0 with nothing to read. */
 static int16_t measured_dc(void)
 {
-    return sensed.m.cls == MODULE_PLATE ? (int16_t)sensed.plate_dc : 0;
+    return sensed.temp_known ? (int16_t)sensed.temp_dc : 0;
 }
 
 static bool profile_running(void)
@@ -439,8 +444,11 @@ static const char *start_block(void)
     if (sensed.m.cls == MODULE_NONE) {
         return "Put a plate on to start";
     }
-    if (sensed.m.cls != MODULE_PLATE) {
-        return "This tip cannot heat yet";
+    if (sensed.m.cls >= MODULE_SA80 && sensed.tip != TIP_OK) {
+        if (sensed.tip == TIP_ABOVE_PEAK) {
+            return "Tip is too hot to read";
+        }
+        return sensed.tip == TIP_SHORT ? "Tip sensor is shorted" : "Tip sensor is open";
     }
     if (!heater_input_can_heat()) {                 /* USB-C without a PD contract of 8 V or more */
         return "USB power cannot heat";
@@ -459,6 +467,9 @@ static const char *program_block(void)
 
     if (f == 0) {
         return 0;
+    }
+    if (sensed.m.cls >= MODULE_SA80) {
+        return "Programs need a plate";
     }
     if (!f->valid || prof_file != sel_row - 1u) {
         char *p = put_str(text, "Bad program");
@@ -501,7 +512,8 @@ static bool can_start(bool prof_ok)
 static const char *const refusal_text[] = {
     [REGULATOR_OK] = "", [REGULATOR_NO_PLATE] = "No plate contact", [REGULATOR_OVER_TURN] = "Tipped over",
     [REGULATOR_BODY_HOT] = "Too hot inside", [REGULATOR_LOW_VOLTAGE] = "Power too low to heat",
-    [REGULATOR_NO_TILT] = "Tilt sensor is dead",
+    [REGULATOR_NO_TILT] = "Tilt sensor is dead", [REGULATOR_NO_TIP] = "No tip contact",
+    [REGULATOR_TIP_OPEN] = "Tip sensor is open", [REGULATOR_TIP_PEAK] = "Tip is too hot to read",
 };
 
 /* The screen a protection leaves (docs/UI.md 5): what happened, and what to do about it; NULL asks for "Ran 3 min". */
@@ -515,6 +527,9 @@ static const struct {
     [REGULATOR_BODY_HOT] = { "Too hot inside", "Let it cool down" },
     [REGULATOR_LOW_VOLTAGE] = { "Power dropped", "Check the power supply" },
     [REGULATOR_NO_TILT] = { "Tilt sensor went quiet", 0 },
+    [REGULATOR_NO_TIP] = { "Lost the tip", "Check it is seated" },
+    [REGULATOR_TIP_OPEN] = { "Tip sensor went quiet", "Check it is seated" },
+    [REGULATOR_TIP_PEAK] = { "Tip too hot to read", "Let it cool down" },
 };
 
 /* Beeps the main loop is to sound, on top of the ones the profile asks for. */
@@ -590,8 +605,9 @@ static const char *start_run(enum ui_mode want)
         setpoint_dc = PROFILE_SETPOINT_OFF;
         put_name(run_name, prof.name[0] != '\0' ? prof.name : sel_file()->name, sizeof run_name - 1u);
     }
-    /* The last checks, before the heater is armed: an input that can heat at 8 V or more, the tilt sensor, R. */
-    refusal = regulator_start(sensed.m.subtype, now);
+    /* The last checks, before the heater is armed: an input that can heat at 8 V or more, the tilt sensor (a plate's),
+     * R. */
+    refusal = regulator_start(&sensed.m, now);
     if (refusal != REGULATOR_OK) {
         put_name(notice, refusal_text[refusal], sizeof notice - 1u);
         return notice;
@@ -1030,19 +1046,84 @@ static void sound_beeps(void)
     }
 }
 
+/*
+ * A line of the log whenever an adapter's tip reading changes by a whole degree, or stops being a temperature: the
+ * glass shows whole degrees, and over USB the log is the only way to see them.
+ */
+static void log_tip(enum tip_state tip)
+{
+    static uint8_t said_cls;
+    static int32_t said;
+    uint32_t mag = (uint32_t)(sensed.temp_dc >= 0 ? sensed.temp_dc : -sensed.temp_dc);
+    int32_t now = tip == TIP_OK ? (int32_t)(mag / 10u) * (sensed.temp_dc >= 0 ? 1 : -1) : INT32_MAX - tip;
+
+    if (sensed.m.cls == said_cls && now == said) {
+        return;
+    }
+    said_cls = sensed.m.cls;
+    said = now;
+    if (tip == TIP_OK) {
+        log_printf("tip: %s %s%u.%u C, PC5 %u\n", module_adapter_name(sensed.m.cls), sensed.temp_dc < 0 ? "-" : "",
+                   (unsigned)(mag / 10u), (unsigned)(mag % 10u), sensed.pc5);
+    } else {
+        log_printf("tip: %s %s, PC5 %u\n", module_adapter_name(sensed.m.cls),
+                   tip == TIP_ABOVE_PEAK ? "above the peak of its line" : tip == TIP_SHORT ? "shorted" : "open",
+                   sensed.pc5);
+    }
+}
+
+/*
+ * The thermocouple and the NTC of the module in the socket. An adapter's PC5 only reads the tip with PB12 and PA3 driven
+ * high (LINES_TIP) and its cold junction only with PB12 low (LINES_NTC); the lines go back to where module_detect
+ * left them. While the regulator heats an adapter the tip is the one it read at rest between bursts: a reading taken
+ * in the middle of a burst is not one, and the lines are not ours to move then. A plate has both on the lines of its
+ * own idle.
+ */
+static void read_temperature(void)
+{
+    struct tip_reading tip;
+
+    if (sensed.m.cls < MODULE_SA80) {
+        sensed.pc5 = adc_read_avg5(ADC_CH_PC5);
+        sensed.ntc_dc = module_ntc_dc(sensed.pa3);
+        sensed.temp_dc = module_plate_dc(sensed.m.subtype, sensed.pc5, sensed.ntc_dc);
+        sensed.temp_known = sensed.m.cls == MODULE_PLATE;
+        return;
+    }
+    if (!regulator_tip(&tip)) {
+        unsigned back = module_lines_get();
+
+        module_adapter_read(sensed.m.cls, &tip);
+        module_lines_mode(back);
+    }
+    sensed.pc5 = tip.pc5;
+    sensed.ntc_dc = tip.ntc_dc;
+    sensed.temp_dc = tip.dc;
+    sensed.tip = tip.state;
+    sensed.temp_known = tip.state == TIP_OK;
+    log_tip(tip.state);
+}
+
 /* Read the module and the sensors; a run does not outlive its module. */
 static void read_sensors(void)
 {
-    module_detect(&sensed.m);
+    /*
+     * Not while the heater is mid-burst or mid-measurement: the id code read on PA3 through a tip that is carrying
+     * the burst current can fall out of its 48-code window, and three misses turn a plate or an iron into "none" in
+     * the middle of a run. This is not a switched-off check: a tip pulled out is still caught by the protections of
+     * the regulator, the resistance outside its window and the open thermocouple on PC5, and between bursts - and
+     * with no run - the module is read as ever.
+     */
+    if (heater_phase() == HEATER_IDLE) {
+        module_detect(&sensed.m);
+    }
 
     sensed.pa2 = adc_read_avg5(ADC_CH_PA2);
     sensed.pa3 = adc_read_avg5(ADC_CH_PA3);
     sensed.pc3 = adc_read_avg5(ADC_CH_PC3);
-    sensed.pc5 = adc_read_avg5(ADC_CH_PC5);
     sensed.pb0 = adc_read_avg5(ADC_CH_PB0);
     sensed.mcu_c = adc_mcu_temp_c();
-    sensed.ntc_dc = module_ntc_dc(sensed.pa3);
-    sensed.plate_dc = module_plate_dc(sensed.m.subtype, sensed.pc5, sensed.ntc_dc);
+    read_temperature();
     if (state != UI_RUNNING) {
         heater_check_input();           /* a DC jack switched on after boot takes over, but never during a run */
     }
@@ -1051,7 +1132,11 @@ static void read_sensors(void)
 
     clamp_hold();
     if (state == UI_RUNNING && !module_same(&sensed.m, &run_module)) {
-        fault_run(sensed.m.cls == MODULE_NONE ? "The plate was removed" : "The plate was changed", 0);
+        const char *what = run_module.cls >= MODULE_SA80 ? "iron" : "plate";
+        char title[BAR_LEN];
+
+        put_str(put_str(put_str(title, "The "), what), sensed.m.cls == MODULE_NONE ? " was removed" : " was changed");
+        fault_run(title, 0);
     }
 }
 
@@ -1179,7 +1264,7 @@ static void show_power(struct screen *s)
 {
     s->power_shown = true;
     s->power_w = power_now_w();
-    s->power_max_w = (uint16_t)heater_power_limit_w();
+    s->power_max_w = (uint16_t)heater_power_limit_w(sensed.m.cls);
     s->power_from_usb = heater_source() == SOURCE_USB;
 }
 
@@ -1200,8 +1285,8 @@ static void build_screen(struct screen *s)
     s->running = running;
     s->title_color = LCD_YELLOW;
     s->msg_color = LCD_WHITE;
-    s->plate_known = sensed.m.cls == MODULE_PLATE;
-    s->plate_dc = (int16_t)sensed.plate_dc;
+    s->plate_known = sensed.temp_known;
+    s->plate_dc = (int16_t)sensed.temp_dc;
     s->set_dc = hold_dc;
     s->sel = -1;
 
@@ -1277,9 +1362,9 @@ static void build_screen(struct screen *s)
         s->can_start = can_start(prof_ok);
         if (running) {
             s->chart = chart_data();
-            if (sensed.plate_dc > hold_dc + MANUAL_TOL_DC) {
+            if (sensed.temp_dc > hold_dc + MANUAL_TOL_DC) {
                 put_whole_c(put_str(bar_msg, "Cooling to "), hold_dc);
-            } else if (sensed.plate_dc < hold_dc - MANUAL_TOL_DC) {
+            } else if (sensed.temp_dc < hold_dc - MANUAL_TOL_DC) {
                 put_whole_c(put_str(bar_msg, "Heating to "), hold_dc);
             } else {
                 put_str(bar_msg, "At temperature");
@@ -1474,8 +1559,16 @@ static void log_sensors(void)
     static const char *const source_names[] = { [SOURCE_NONE] = "none", [SOURCE_DC] = "DC", [SOURCE_USB] = "USB-C" };
     int16_t xyz[3];
 
-    log_printf("sensors: VIN %lu mV %s, MCU %d C, PA2 %u PA3 %u PC3 %u PC5 %u PB0 %u\n", (unsigned long)sensed.vin_mv,
-               source_names[sensed.source], (int)sensed.mcu_c, sensed.pa2, sensed.pa3, sensed.pc3, sensed.pc5, sensed.pb0);
+    /* PA3 only for a plate: on an adapter the pin is the lines' own, and what it reads depends on the mode the
+     * last operation left them in, so the number would say nothing about a sensor. */
+    if (sensed.m.cls == MODULE_PLATE) {
+        log_printf("sensors: VIN %lu mV %s, MCU %d C, PA2 %u PA3 %u PC3 %u PC5 %u PB0 %u\n", (unsigned long)sensed.vin_mv,
+                   source_names[sensed.source], (int)sensed.mcu_c, sensed.pa2, sensed.pa3, sensed.pc3, sensed.pc5,
+                   sensed.pb0);
+    } else {
+        log_printf("sensors: VIN %lu mV %s, MCU %d C, PA2 %u PC3 %u PC5 %u PB0 %u\n", (unsigned long)sensed.vin_mv,
+                   source_names[sensed.source], (int)sensed.mcu_c, sensed.pa2, sensed.pc3, sensed.pc5, sensed.pb0);
+    }
     if (tilt_read(xyz)) {
         log_printf("tilt: x %d y %d z %d\n", xyz[0], xyz[1], xyz[2]);
     } else {
@@ -1501,12 +1594,12 @@ void ui_status(struct ui_status *st)
 
     st->run = ui_run();
     st->module = sensed.m;
-    st->temp_known = sensed.m.cls == MODULE_PLATE;
-    st->temp_dc = (int16_t)sensed.plate_dc;
+    st->temp_known = sensed.temp_known;
+    st->temp_dc = (int16_t)sensed.temp_dc;
     st->heating = running && (mode == UI_HOLD || setpoint_dc != PROFILE_SETPOINT_OFF);
     st->setpoint_dc = mode == UI_HOLD ? hold_dc : setpoint_dc;
     st->power_w = power_now_w();
-    st->available_w = (uint16_t)heater_power_limit_w();
+    st->available_w = (uint16_t)heater_power_limit_w(sensed.m.cls);
     st->input = source == SOURCE_DC ? UI_INPUT_DC : source != SOURCE_USB ? UI_INPUT_NONE
               : pd_contract(&mv, &ma) ? UI_INPUT_PD : UI_INPUT_USB;
     st->vin_mv = sensed.vin_mv;

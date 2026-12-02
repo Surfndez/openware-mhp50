@@ -326,6 +326,23 @@ void module_init(void)
 {
 }
 
+/* There is no adapter in the model: the socket always holds a plate, so these are only here to link. */
+void module_lines_mode(unsigned mode)
+{
+    (void)mode;
+}
+
+unsigned module_lines_get(void)
+{
+    return LINES_REST;
+}
+
+void module_adapter_read(uint8_t cls, struct tip_reading *r)
+{
+    (void)cls;
+    *r = (struct tip_reading){ .state = TIP_FAULT, .dc = 5000 };
+}
+
 void module_detect(struct module *m)
 {
     *m = (struct module){ .cls = MODULE_PLATE, .subtype = PLATE_BS50, .name_valid = true };
@@ -408,8 +425,9 @@ uint32_t heater_power_w(void)
     return VIN_MV * VIN_MV / (10000u * heater_resistance());
 }
 
-uint32_t heater_power_limit_w(void)
+uint32_t heater_power_limit_w(uint8_t cls)
 {
+    (void)cls;
     return (uint32_t)settings_get(SETTING_DC_POWER_W);
 }
 
@@ -418,12 +436,17 @@ uint16_t heater_rmeas_idle(void)
     return heater_resistance();
 }
 
-void heater_begin(uint32_t vin_mv)
+void heater_begin(uint32_t vin_mv, uint8_t cls)
 {
     (void)vin_mv;
+    (void)cls;
 }
 
 void heater_request_vin_sampling(void)
+{
+}
+
+void heater_forget_vin_peak(void)
 {
 }
 
@@ -495,9 +518,9 @@ enum tilt_state tilt_check(void)
  * whether the heater is armed; no protection ever trips, so the fault screens of docs/UI.md 5 are not reachable
  * here (make screens draws them).
  */
-enum regulator_fault regulator_start(uint8_t subtype, uint32_t now_ms)
+enum regulator_fault regulator_start(const struct module *m, uint32_t now_ms)
 {
-    (void)subtype;
+    (void)m;
     (void)now_ms;
     reg_active = true;
     reg_on = true;
@@ -536,6 +559,12 @@ enum regulator_fault regulator_check(uint32_t now_ms)
 {
     (void)now_ms;
     return REGULATOR_OK;
+}
+
+bool regulator_tip(struct tip_reading *r)
+{
+    (void)r;
+    return false;                               /* no adapter is ever regulated here */
 }
 
 uint8_t regulator_output_pct(void)
