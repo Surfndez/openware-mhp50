@@ -8,6 +8,7 @@
 
 #include <stdbool.h>
 
+#include "board.h"
 #include "buttons.h"
 #include "disk.h"
 #include "heater.h"
@@ -132,7 +133,7 @@ static void syst_crash(struct scpi_pipe_state *q, const struct scpi_command *c)
 /*
  * Hang on command: interrupts off and a loop that never ends, so nothing kicks the watchdog and it resets the chip.
  * Nobody here re-prescales IWDG, so the window is the one the Miniware bootloader leaves - /128 and 3125 counts,
- * 8.9 to 16 seconds over the LSI spread 45 to 25 kHz (docs/mhp50.md 1.4); 11.8 s measured on the bench plate. The
+ * 8.9 to 16 seconds over the LSI spread 45 to 25 kHz (docs/mhp50.md 1.7); 11.8 s measured on the bench plate. The
  * loader then stays in itself, the way it does after any hang.
  *
  * The heater is turned off first. A burst is counted down in SysTick (heater_tick_1ms), which the mask stops, so a
@@ -146,7 +147,7 @@ static void syst_hang(struct scpi_pipe_state *q, const struct scpi_command *c)
         return;
     }
     heater_off();
-    __asm__ volatile("cpsid i");
+    __disable_irq();
     for (;;) {
     }
 }

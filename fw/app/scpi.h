@@ -79,7 +79,7 @@
  *                              record and resets into the loader. Answers nothing - the port goes away with the
  *                              chip and comes back as the loader, where SYSTem:FAULt? holds the record
  *   SYSTem:HANG                hang on purpose: interrupts off and a loop that never ends, so the watchdog resets
- *                              the chip in 9 to 16 seconds (11.8 s measured) and the loader stays in itself.
+ *                              the chip in 8.9 to 16 seconds (11.8 s measured) and the loader stays in itself.
  *                              Answers nothing either; the heater is turned off before the interrupts go, because
  *                              the countdown that ends a burst lives in SysTick
  *   Neither of the two is in the phone application's map of headers (docs/app/): they are for a client that drives
