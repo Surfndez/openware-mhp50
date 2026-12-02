@@ -2,6 +2,8 @@
 
 # openware-mhp50
 
+Русская версия — [README.ru.md](README.ru.md)
+
 Open firmware for the Miniware MHP50 mini hot plate (CH32F208WBU6). Written from scratch; how the stock firmware
 and the hardware work is in [docs/mhp50.md](docs/mhp50.md) (in Russian), and what this firmware is for is in
 [docs/SPEC.md](docs/SPEC.md).
