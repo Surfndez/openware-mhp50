@@ -10,6 +10,7 @@
 
 #include "buttons.h"
 #include "disk.h"
+#include "heater.h"
 #include "mhp50.h"
 #include "module.h"
 #include "pd.h"
@@ -115,9 +116,9 @@ static void syst_key(struct scpi_pipe_state *q, const struct scpi_command *c)
 }
 
 /*
- * Fall over on command: an undefined instruction, which HardFault_Handler turns into a fault record and a reset
- * into the loader (fw/app/fault.c). Nothing is answered - the port goes away with the chip - and the host sees it
- * come back as the loader with SYSTem:FAULt? holding the record.
+ * Fall over on command: an undefined instruction, which the fault handler of fw/app/fault.c turns into a fault
+ * record and a reset into the loader. Nothing is answered - the port goes away with the chip - and the host sees
+ * it come back as the loader with SYSTem:FAULt? holding the record.
  */
 static void syst_crash(struct scpi_pipe_state *q, const struct scpi_command *c)
 {
@@ -129,15 +130,22 @@ static void syst_crash(struct scpi_pipe_state *q, const struct scpi_command *c)
 }
 
 /*
- * Hang on command: interrupts off and a loop that never ends, so nothing kicks the watchdog and it resets the chip
- * in 4.4 to 8.0 seconds (docs/mhp50.md 1.2). The loader then stays in itself, the way it does after any hang. The
- * heater cannot stay on through this: PD4, which the driver needs toggled every 10 ms, stops with the interrupts.
+ * Hang on command: interrupts off and a loop that never ends, so nothing kicks the watchdog and it resets the chip.
+ * Nobody here re-prescales IWDG, so the window is the one the Miniware bootloader leaves - /128 and 3125 counts,
+ * 8.9 to 16 seconds over the LSI spread 45 to 25 kHz (docs/mhp50.md 1.4); 11.8 s measured on the bench plate. The
+ * loader then stays in itself, the way it does after any hang.
+ *
+ * The heater is turned off first. A burst is counted down in SysTick (heater_tick_1ms), which the mask stops, so a
+ * burst caught running would keep the PWM going for the whole window with every protection asleep - exactly what
+ * the fault handler is careful about. That the driver would lose PD4 and stop anyway is a claim from the IronOS
+ * thread, not something measured (docs/mhp50.md 7), so it is not what this rests on.
  */
 static void syst_hang(struct scpi_pipe_state *q, const struct scpi_command *c)
 {
     if (!scpi_need_args(q, c, 0, 0)) {
         return;
     }
+    heater_off();
     __asm__ volatile("cpsid i");
     for (;;) {
     }
