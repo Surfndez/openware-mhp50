@@ -1,6 +1,7 @@
 /*
  * The graph page of the main screen: the plate's temperature as a solid white line and the setpoint as a cyan dashed
- * one, as the glass draws fact and plan (docs/UI.md 4), and the watts the plate took as a comb at the bottom, from
+ * one, as the glass draws fact and plan (docs/UI.md 4), and the watts the plate took as a comb at the bottom, the
+ * watts of a full tooth written at the right (the input's most, or more if the plate took more), from
  * every MEASure? since the link first came up (link.js state.history) over the time from then to now, at least a minute
  * so that the first readings do not stretch across the page. While a program goes, its plan (run_plan.js) is drawn
  * beside them as a fainter dotted cyan line from the run's start, and the page spans the whole of it, as the glass
@@ -11,7 +12,7 @@ import { W, CYAN, DARK, GREY, capHeight, dots, el, rect, text, textWidth } from 
 
 export const GRAPH_H = 156;
 const X0 = 36;
-const X1 = W - 8;
+const X1 = W - 40;                      /* room at the right for the watts of a full tooth, "140W" */
 const Y0 = 10;
 const Y1 = 126;
 const MIN_SPAN_MS = 60000;
@@ -164,6 +165,11 @@ export function drawGraph(svg, ls, now, plan = null) {
 
         out.push(rect(X0 + k * COMB_STEP, Y1 - h, COMB_STEP - 1, h, { fill: CYAN, 'fill-opacity': 0.4 }));
     }
+    /* the comb has no grid of its own: the watts a full tooth stands for, at the right against its height, so it is
+       not read off the temperatures */
+    const full = Y1 - (Y1 - Y0) * COMB_SHARE;
+
+    out.push(text(X1 + 4, full - capHeight(13) / 2, `${Math.round(watts)}W`, 13, CYAN));
     /* the plan, the setpoint, then the temperature over them */
     const pick = (key) => hist.map((s) => ({ t: s.t, v: s.gap ? null : s[key] }));
 
