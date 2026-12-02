@@ -75,6 +75,12 @@
  *   SYSTem:KEY A|B[,<ms>]      a press of the left or right button held for ms, 30 to 10000, 100 when left out; above
  *                              700 ms it is a long press, as the buttons count it; the press goes in at once, ms
  *                              only makes it short or long
+ *   SYSTem:CRASh               fall over on purpose: an undefined instruction, so the fault handler writes its
+ *                              record and resets into the loader. Answers nothing - the port goes away with the
+ *                              chip and comes back as the loader, where SYSTem:FAULt? holds the record
+ *   SYSTem:HANG                hang on purpose: interrupts off and a loop that never ends, so the watchdog resets
+ *                              the chip in 4.4 to 8.0 seconds and the loader stays in itself. Answers nothing
+ *                              either; the heater stops on its own, PD4 is no longer toggled
  *   MEASure?                   what the plate is doing, NAME=value in this order:
  *                                RUN           IDLE, HEAT (manual heating going), PROG (a program going), END (the
  *                                              screen that says how a run ended is open), DISK (the disk mode is open)

@@ -114,6 +114,35 @@ static void syst_key(struct scpi_pipe_state *q, const struct scpi_command *c)
     buttons_inject(a ? (held ? BUTTON_A_LONG : BUTTON_A_SHORT) : (held ? BUTTON_B_LONG : BUTTON_B_SHORT));
 }
 
+/*
+ * Fall over on command: an undefined instruction, which HardFault_Handler turns into a fault record and a reset
+ * into the loader (fw/app/fault.c). Nothing is answered - the port goes away with the chip - and the host sees it
+ * come back as the loader with SYSTem:FAULt? holding the record.
+ */
+static void syst_crash(struct scpi_pipe_state *q, const struct scpi_command *c)
+{
+    if (!scpi_need_args(q, c, 0, 0)) {
+        return;
+    }
+    __asm__ volatile("udf #0");
+    __builtin_unreachable();
+}
+
+/*
+ * Hang on command: interrupts off and a loop that never ends, so nothing kicks the watchdog and it resets the chip
+ * in 4.4 to 8.0 seconds (docs/mhp50.md 1.2). The loader then stays in itself, the way it does after any hang. The
+ * heater cannot stay on through this: PD4, which the driver needs toggled every 10 ms, stops with the interrupts.
+ */
+static void syst_hang(struct scpi_pipe_state *q, const struct scpi_command *c)
+{
+    if (!scpi_need_args(q, c, 0, 0)) {
+        return;
+    }
+    __asm__ volatile("cpsid i");
+    for (;;) {
+    }
+}
+
 static const char *module_word(const struct module *m)
 {
     static const char *const plates[] = {
@@ -476,6 +505,8 @@ static void spi_read(struct scpi_pipe_state *q, const struct scpi_command *c)
 /* The settings go in the order SETTings? answers them in. */
 static const struct scpi_entry table[] = {
     { "SYSTem:KEY", syst_key, 0, SCPI_FORM_COMMAND, 0 },
+    { "SYSTem:CRASh", syst_crash, 0, SCPI_FORM_COMMAND, 0 },
+    { "SYSTem:HANG", syst_hang, 0, SCPI_FORM_COMMAND, 0 },
     { "MEASure", measure, 0, SCPI_FORM_QUERY, 0 },
     { "TEMPerature", temperature, 0, SCPI_FORM_BOTH, 0 },
     { "HEAT", heat, 0, SCPI_FORM_BOTH, 0 },
