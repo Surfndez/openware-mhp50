@@ -5,13 +5,15 @@ description: Drive a Miniware MHP50 hot plate running the openware-mhp50 firmwar
 
 # Working with an MHP50 on the openware-mhp50 firmware
 
-The plate has two buttons, a 160 x 80 screen and no other controls. This firmware adds a USB protocol that gives an
-agent everything a person at the plate has: it presses the buttons, reads what the screen shows, takes files off the
-plate's disk and puts them back, and reads the log of the last heating run. Nothing here needs eyes on the device.
+The plate has two buttons, a 160 x 80 screen and no other controls. This firmware adds a command channel that gives
+an agent everything a person at the plate has: it presses the buttons, reads what the screen shows, takes files off
+the plate's disk and puts them back, and reads the log of the last heating run. Nothing here needs eyes on the
+device. The channel is text commands in the shape of SCPI on a USB serial port (and the same over Bluetooth, for the
+phone app); every command, answer and error is in `fw/app/scpi.h`.
 
-`tools/mhp50.py` in the repository is the client (pyusb). It talks to the application; the loader answers the same
-way on the same USB id, which is how a plate with a broken application is reflashed - `info` says which of the two
-picked up.
+`tools/mhp50.py` in the repository is the client (pyserial). It talks to the application; the loader answers on the
+same USB id with the commands it has, which is how a plate with a broken application is reflashed - `info` says which
+of the two picked up. One client holds the port at a time: while `log -f` runs, another command is refused.
 
 ## Reaching the plate
 
@@ -29,7 +31,10 @@ make fault                     # the record of the last crash, if any
 ```
 
 Behind them: `tools/mhp50.py info|log [-f]|press a|b [--long]|ls|get NAME|put FILE [--as NAME]|format
---delete-all-files|read|spi-read|dump|flash|reset [--loader]|fault [--clear]`.
+--delete-all-files|read|spi-read|dump|flash|flash-loader|reset [--loader]|fault [--clear]`, and
+`tools/mhp50.py scpi "LINE"...` for any line of `fw/app/scpi.h` - `scpi "MEAS?"` answers in one line what the plate
+is doing: the run, the module, the temperature, the setpoint, the power, the input, the title and the message bar of
+the screen.
 
 ## Reading the screen without seeing it
 
@@ -130,6 +135,10 @@ in the socket (`This tip cannot heat yet`), power from USB-C with no PD contract
 itself, when the plate is measured and the accelerometer asked, and they answer in red on the screen the start came
 from: a silent accelerometer (`Tilt sensor is dead`) and a heater resistance outside 2.00-10.00 ohm
 (`No plate contact`).
+
+The command channel starts and stops the same runs: `TEMP <C>` and `HEAT ON` for constant temperature,
+`PROG:RUN "<file>"` for a profile, `HEAT OFF` to stop either. A refused start leaves `-221,"<the words of the screen>"`
+in the error queue (`SYST:ERR?`); `MEAS?` carries `BLOCK`, the reason a start would be refused right now, before trying.
 
 The protections stop a run on their own and show the reason until the next start: `Lost the plate`, `Tipped over`,
 `Too hot inside`, `Power dropped`, `Tilt sensor went quiet`, `The plate was removed`, `The plate was changed`. There is no time limit in

@@ -23,6 +23,7 @@ can always be put back: the Miniware updater sits in a part of the flash this fi
 | What a run leaves behind | Nothing | `RUNLOG.TXT` on that disk, written as the run goes: the plate, the setpoint and how hard it is heating, second by second, with the commands of the profile where they fire |
 | Updates | Only through the Miniware DFU disk, holding a button while plugging in | A loader of its own at 0x08010000: the application is flashed over USB with no buttons at all (`tools/mhp50.py flash`). The Miniware updater stays where it is |
 | Looking inside | A Bluetooth service for the settings | A log of everything the plate did, the screen among it, read over USB (`tools/mhp50.py log`), a record of the last crash, and a debug build that broadcasts the same log over Bluetooth while the USB-C socket is busy with a charger |
+| Phone | A Bluetooth service (since V3.02) that reads and writes the settings and starts the heating | [A page in the phone's browser](#phone-app) over Bluetooth: the plate's temperature, setpoint and power, start and stop, the presets, the settings, and the profiles on its disk, edited as cards or as text with their plan drawn and run from there |
 | Tilt | Always on | Can be switched off, for the times when a plate that is not level is the point |
 | Source | Closed | MIT, and the interface can be tried in a browser before anything is flashed |
 
@@ -37,6 +38,22 @@ charger; the iron adapters are identified and measured, but they do not heat yet
 and put inside a drawing of the plate: the screen is drawn by the same C that drives the panel, the two buttons at
 the sides are the real ones, and the plate, its sensors and the power supply are a model, so nothing gets hot. It is
 one file, `docs/emulator/index.html`, which opens from a disk as well: `make emulator` builds it with emscripten.
+
+## Phone app
+
+[The app](https://openware-project.github.io/openware-mhp50/app/) is a web page that talks to the plate over Web
+Bluetooth: Chrome on Android, or on an iPhone a browser that has Web Bluetooth, such as Bluefy (not tested). Its first
+page is the plate's temperature, setpoint and power with the words of its screen, plus and minus, the presets and
+start/stop; swiping shows the run's plan against the temperature and the power with the USB-PD contract. The
+profiles on the plate's disk open in an editor that shows each line as a card (ramp, hold, wait, fan, LED, beep) and
+the whole as text, draws the plan as it is edited and points at the lines the plate would refuse; from there they
+are saved back and run. `?demo=idle` at the end of the address (or `heat`, `prog`, `end` for a plate caught in the
+middle of something) runs it against a made-up plate, and `make web` serves
+it from a checkout on http://localhost:8000.
+
+The plate takes the same text commands over Bluetooth and over USB, in the shape of SCPI: `*IDN?`, `MEAS?`,
+`TEMP 180`, `HEAT ON`, `MMEM:CAT?`... The list, with the answers and the errors, is in
+[fw/app/scpi.h](fw/app/scpi.h).
 
 ## The screen
 
@@ -155,15 +172,17 @@ Copying:
 
 ## Update
 
-The loader takes a new application over USB, with no buttons and without the DFU disk (Python 3 with `pyusb`):
+The plate is a USB serial port (1209:0003), in the loader and in the application alike. The loader takes a new
+application over it, with no buttons and without the DFU disk (Python 3 with `pyserial`):
 
 ```sh
 python3 tools/mhp50.py flash mhp50_app.hex
 python3 tools/mhp50.py info        # which image runs, and its build id
+python3 tools/mhp50.py flash-loader mhp50_loader.hex   # a new loader, written by the running application
 ```
 
-From a checkout the same thing is `make flash`. On Linux this needs root or a udev rule for USB 1209:0003; on macOS
-`pyusb` needs `libusb` (`brew install libusb`).
+From a checkout the same things are `make flash` and `make flash-loader`. On Linux the port is `/dev/ttyACM*`, which
+needs root or the `dialout` group; on macOS it is `/dev/cu.usbmodem*` (not tested).
 
 ## Back to the stock firmware
 
@@ -188,14 +207,16 @@ not on `PATH`, `BENCH_HOST=user@host` if the plate is plugged into another compu
 
 ## On the plate
 
-The targets run the tools on this computer, which then needs Python 3 with `pyusb`, or over ssh on `BENCH_HOST` when
-it is set: `rsync` and `ssh` here, Python 3 there, and the targets put `pyusb` into a venv on that host themselves.
+The targets run the tools on this computer, which then needs Python 3 with `pyserial`, or over ssh on `BENCH_HOST`
+when it is set: `rsync` and `ssh` here, Python 3 there, and the targets put `pyserial` into a venv on that host
+themselves.
 `make stock` needs `unzip`. `make install` and `make stock` mount the DFU disk with `tools/dfu.sh`, which needs Linux
 and root; elsewhere copy the hex onto the `MHP50_DFU` disk by hand.
 
 ```
 make install    # once, plate plugged in with A held: copy the loader and the application in one hex onto the MHP50_DFU disk; then replug without buttons
 make flash      # build the app and flash it over USB through the loader
+make flash-loader   # build the loader and write it over USB through the running app
 make info       # loader or app, build id
 make log        # the application log kept in RAM (make log-follow keeps following it)
 make fault      # the recorded crash of the application, if any
