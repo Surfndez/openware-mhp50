@@ -7,7 +7,7 @@ and the hardware work is in [docs/mhp50.md](docs/mhp50.md) (in Russian), and wha
 [docs/SPEC.md](docs/SPEC.md).
 
 OpenWare is a project to rewrite the bad firmware of Miniware's excellent hardware. Its other firmware:
-[openware-ts1c](https://github.com/vvzvlad/openware-ts1c) for the TS1C cordless soldering station and its iron.
+[openware-ts1c](https://github.com/openware-project/openware-ts1c) for the TS1C cordless soldering station and its iron.
 
 **Status: early.** It runs on the author's plate. Use it at your own risk ([LICENSE](LICENSE)). The stock firmware
 can always be put back: the Miniware updater sits in a part of the flash this firmware never writes.
@@ -33,7 +33,7 @@ charger; the iron adapters are identified and measured, but they do not heat yet
 
 ## Try the interface without a plate
 
-[The emulator](https://vvzvlad.github.io/openware-mhp50/emulator/) is this firmware itself, built for WebAssembly
+[The emulator](https://openware-project.github.io/openware-mhp50/emulator/) is this firmware itself, built for WebAssembly
 and put inside a drawing of the plate: the screen is drawn by the same C that drives the panel, the two buttons at
 the sides are the real ones, and the plate, its sensors and the power supply are a model, so nothing gets hot. It is
 one file, `docs/emulator/index.html`, which opens from a disk as well: `make emulator` builds it with emscripten.
@@ -136,7 +136,7 @@ Profiles travel over USB without the DFU disk: `tools/mhp50.py put profiles/lead
 
 ## Install
 
-Download `mhp50_full.hex` from the [releases](https://github.com/vvzvlad/openware-mhp50/releases): it is the loader
+Download `mhp50_full.hex` from the [releases](https://github.com/openware-project/openware-mhp50/releases): it is the loader
 and the application in one file, and it goes onto a plate that still has the stock firmware.
 
 1. Unplug the plate. Holding button **A**, plug its USB-C into a computer: a disk `MHP50_DFU` appears.
