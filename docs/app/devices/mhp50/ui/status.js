@@ -68,7 +68,13 @@ export function drawStatus(svg, ls) {
     /* the band */
     const right = linked ? bandRight(st) : '';
     const rightW = right ? textWidth(right, 22) + 14 : 0;
-    const title = linked ? st.title : 'No link';
+    /* TITLE carries the glass's right part after a space, as the plate's log line does (main.c put_bar()): it is
+       drawn against the right edge here, so it is cut off the title. During a program any " N/M" goes: the plate
+       redraws its title once a second, so for up to that long after a step changes TITLE still has the last one */
+    const tail = !linked ? ''
+        : st.run === RUN.PROG ? st.title.match(/ \d+\/\d+$/)?.[0] ?? ''
+            : right && st.title.endsWith(` ${right}`) ? ` ${right}` : '';
+    const title = !linked ? 'No link' : tail ? st.title.slice(0, -tail.length) : st.title;
     const titleSize = fitSize(title, 24, W - 20 - rightW);
 
     out.push(text(10, (BAND - capHeight(titleSize)) / 2, title, titleSize, fg));

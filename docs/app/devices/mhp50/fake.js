@@ -596,6 +596,10 @@ export function createFakeTransport(name) {
     function measure() {
         const [title, message, right] = plate.words();
         const r = plate.run;
+        /* the glass's title and its right part, the module of manual heating or the step of a program, in one, as
+           main.c put_bar() joins them */
+        const titleRight = r === RUN.HEAT ? plate.module
+            : r === RUN.PROG ? `${plate.stepOf()}/${plate.prog.steps}` : '';
         /* manual heating drives TEMPerature from the command on; a program its own setpoint, from its last step */
         const sp = r === RUN.HEAT ? plate.manual : r === RUN.PROG ? plate.sp ?? null : null;
         const v = {
@@ -611,7 +615,7 @@ export function createFakeTransport(name) {
             STEP: plate.stepOf(),
             STEPS: r === RUN.PROG ? plate.prog.steps : 0,
             ELAPSED: Math.round(r === RUN.END ? plate.endElapsed : running() ? plate.t - plate.runStart : 0),
-            TITLE: text(title),
+            TITLE: text(titleRight ? `${title.slice(0, BAR_CHARS - titleRight.length - 1)} ${titleRight}` : title),
             MSG: text(message),
             MSG_RIGHT: text(right),
             BLOCK: text(plate.block()),
