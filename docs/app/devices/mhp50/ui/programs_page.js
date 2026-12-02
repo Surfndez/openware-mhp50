@@ -229,6 +229,8 @@ export function programsPage(link, open) {
                             h('button', { className: 'open', type: 'button', onclick: () => openFile(f.name) },
                                 h('span', { className: 'title', textContent: c?.title || f.name }),
                                 h('span', { className: c?.words ? 'sub bad' : 'sub', textContent: sub })),
+                            h('button', { className: 'small', type: 'button', textContent: 'Edit',
+                                onclick: () => openFile(f.name) }),
                             h('button', { className: 'small', type: 'button', textContent: 'Copy',
                                 onclick: () => copyFile(f.name) }),
                             h('button', { className: 'small', type: 'button', textContent: 'Delete',

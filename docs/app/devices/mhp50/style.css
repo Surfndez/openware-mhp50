@@ -410,6 +410,7 @@ header .actions-head button {
 
 .editor input.num {
     width: auto;
+    padding: 0 4px;                         /* numberInput() counts on it for the width */
     text-align: center;
     font-variant-numeric: tabular-nums;
 }
@@ -432,11 +433,11 @@ button.toggle {
     text-underline-offset: 4px;
 }
 
-/* the cards */
+/* the cards: a line a row, as dense as the kiln editor of Ukuetis */
 .cards {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 4px;
 }
 
 .cards[hidden],
@@ -445,7 +446,7 @@ button.toggle {
 }
 
 .card {
-    padding: 6px 10px 10px;
+    padding: 4px 6px;
     background: #101010;
     border: 1px solid #2c2c2c;
     border-left: 4px solid #3a3a3a;
@@ -466,34 +467,41 @@ button.toggle {
     border-left-color: #ff6a5a;
 }
 
-.card-head {
+/* the line number, the sentence and the buttons in one row; a sentence too long for it wraps inside its part */
+.card-row {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
 }
 
-.card-head .line-no {
-    min-width: 22px;
-    font-size: 13px;
+.card .line-no {
+    min-width: 16px;
+    font-size: 12px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
 }
 
-.card-head .fill {
-    flex: 1;
+.card .controls {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    margin-left: auto;
 }
 
-.card-head button.icon {
-    width: 40px;
-    height: 36px;
+.card button.icon {
+    width: 24px;
+    height: 30px;
     padding: 0;
-    font-size: 18px;
+    font-size: 15px;
     line-height: 1;
     background: none;
     border: 1px solid #2c2c2c;
+    border-radius: 6px;
 }
 
-.card-head button.icon.del {
+/* apart from the insert button: a delete has no undo */
+.card button.icon.del {
+    margin-left: 6px;
     color: #ff8a7a;
 }
 
@@ -501,9 +509,22 @@ button.toggle {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 6px;
-    margin-top: 4px;
-    font-size: 17px;
+    gap: 3px;
+    min-width: 0;
+    font-size: 15px;
+}
+
+/* 16 px: iOS zooms the page into a field with smaller letters and keeps it zoomed */
+.card input.num {
+    height: 32px;
+    font-size: 16px;
+    border-radius: 6px;
+}
+
+.card button.toggle {
+    height: 32px;
+    padding: 0 3px;
+    font-size: 15px;
 }
 
 .sentence .words {
@@ -511,8 +532,8 @@ button.toggle {
 }
 
 .sentence input.swatch {
-    width: 44px;
-    height: 36px;
+    width: 26px;
+    height: 30px;
     padding: 2px;
     background: var(--button);
     border: 1px solid #333;
@@ -522,7 +543,7 @@ button.toggle {
 .card .hint,
 .card .comment,
 .card .errors {
-    margin: 4px 0 0;
+    margin: 2px 0 0 22px;                   /* under the sentence, past the line number */
     font-size: 13px;
 }
 

@@ -40,6 +40,13 @@ export function durationText(ms) {
     return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
 }
 
+/* A number input as wide as its size in digits, or as what it holds when that is longer (245.5, 28.33). */
+function fitWidth(input) {
+    const n = Math.max(Number(input.dataset.size), input.value.length);
+
+    input.style.width = `calc(${n}ch + 12px)`;      /* digits, 4 px padding a side, the border, 2 px for the caret */
+}
+
 /* An input for a number: the phone's keypad of digits and a point. */
 function numberInput(value, size, oninput) {
     const input = h('input', {
@@ -47,8 +54,9 @@ function numberInput(value, size, oninput) {
         spellcheck: false,
     });
 
-    input.style.width = `calc(${size}ch + 18px)`;
-
+    input.dataset.size = String(size);
+    fitWidth(input);
+    input.addEventListener('input', () => fitWidth(input));
     input.addEventListener('input', oninput);
     input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
@@ -183,8 +191,9 @@ export function editorPage(link, name, text, { isNew = false, onSaved = () => {}
     }
 
     /*
-     * The card of a line: its head (the line, up, down, insert, delete), the sentence with its fields, what
-     * the plan makes of it, its comment, and its problems. update(entry) refreshes all but the fields.
+     * The card of a line: one row of its line number, the sentence with its fields and the buttons (up, down,
+     * insert, delete), as the kiln editor of Ukuetis lays a step out; under it what the plan makes of the line, its
+     * comment, and its problems. update(entry) refreshes all but the fields.
      */
     function buildCard(entry) {
         const id = entry.id;
@@ -217,15 +226,16 @@ export function editorPage(link, name, text, { isNew = false, onSaved = () => {}
         const errors = h('p', { className: 'errors' });
         const box = h('div', { className: 'picker' });
         const card = h('div', { className: `card ${c.kind}` },
-            h('div', { className: 'card-head' }, lineNo, h('span', { className: 'fill' }), up, down, add, del),
-            sentence, hint, comment, errors, box);
+            h('div', { className: 'card-row' },
+                lineNo, sentence, h('div', { className: 'controls' }, up, down, add, del)),
+            hint, comment, errors, box);
         let current = entry;
         let valueInput = null;          /* the time of a ramp or a hold, or the rate of a ramp */
         let rateUnit = null;
         /* an empty time writes no unit letter into the line, so the unit picked before typing it is kept here */
         const timeUnit = c.value === '' ? timeUnits.get(id) ?? c.unit : c.unit;
         let rgb = null;
-        const sInput = numberInput(c.s ?? '', 4, () => write({}));
+        const sInput = numberInput(c.s ?? '', 3, () => write({}));
         /* the card's fields as they stand, typed or not */
         const values = () => {
             const v = { s: sInput.value };
@@ -274,11 +284,11 @@ export function editorPage(link, name, text, { isNew = false, onSaved = () => {}
 
             sentence.append(words('Ramp to'), sInput, words('°C'), mode);
             if (c.mode === 'time') {
-                valueInput = numberInput(c.value, 5, () => write({}));
+                valueInput = numberInput(c.value, 3, () => write({}));
                 sentence.append(valueInput, timeToggle());
             } else if (c.mode === 'rate') {
                 rateUnit = rateUnits.get(id) ?? rateUnitFor(c.rate);
-                valueInput = numberInput(numberText(c.rate / rateUnit.per), 5, () => write({}));
+                valueInput = numberInput(numberText(c.rate / rateUnit.per), 3, () => write({}));
                 sentence.append(valueInput, toggle(rateUnit.word, () => {
                     /* the rate stays, the card shows it in the next unit */
                     rateUnits.set(id, RATE_UNITS[(RATE_UNITS.indexOf(rateUnit) + 1) % RATE_UNITS.length]);
@@ -289,7 +299,7 @@ export function editorPage(link, name, text, { isNew = false, onSaved = () => {}
             break;
         }
         case 'hold':
-            valueInput = numberInput(c.value, 5, () => write({}));
+            valueInput = numberInput(c.value, 3, () => write({}));
             sentence.append(words('Hold'), sInput, words('°C for'), valueInput, timeToggle());
             break;
         case 'wait':
@@ -311,6 +321,7 @@ export function editorPage(link, name, text, { isNew = false, onSaved = () => {}
             swatch.addEventListener('input', () => {
                 [1, 3, 5].forEach((k, i) => {
                     rgb[i].value = String(parseInt(swatch.value.slice(k, k + 2), 16));
+                    fitWidth(rgb[i]);
                 });
                 write({});
             });
@@ -347,7 +358,7 @@ export function editorPage(link, name, text, { isNew = false, onSaved = () => {}
             text: entry.text,
             update(e, first, last) {
                 current = e;
-                lineNo.textContent = `Line ${e.line}`;
+                lineNo.textContent = String(e.line);
                 up.disabled = first;
                 down.disabled = last;
                 hint.textContent = hintOf(e, cardOf(e.text));
@@ -482,6 +493,9 @@ export function editorPage(link, name, text, { isNew = false, onSaved = () => {}
         const set = (input, v) => {
             if (document.activeElement !== input) {
                 input.value = v;
+                if (input.dataset.size) {
+                    fitWidth(input);
+                }
             }
         };
 
