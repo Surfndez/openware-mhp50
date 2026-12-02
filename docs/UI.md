@@ -223,8 +223,11 @@ USB, когда плитка питается от USB-C, и штекер, ко�
 
 <img src="screens/manual_iron.png" width="320">
 
-Переходники-паяльники не греют, пока не читается их температура (`docs/SPEC.md` §1), и экран
-говорит это сразу: прочерки вместо числа, нет треугольника старта, причина в нижней строке.
+Переходник-паяльник греет постоянной температурой, как плита, но до 400 °C: на картинке надет SA210,
+жало читается (25,1 °C), доступная мощность — предел его класса, 60 Вт. Пока температура жала не читается
+(датчик разомкнут, замкнут или код выше вершины полинома класса), на месте числа прочерки, треугольника
+старта нет, а причина стоит в нижней строке: `Tip sensor is open`, `Tip sensor is shorted` или
+`Tip is too hot to read`. Программы на переходнике не стартуют — в нижней строке `Programs need a plate`.
 
 ### Список: дом
 
@@ -390,8 +393,11 @@ USB (на картинке плитка на USB-C) или штекер DC. По
 | `Too hot inside` | `Let it cool down` | корпус модуля выше 80 °C | `fw/app/regulator.h:12` |
 | `Power dropped` | `Check the power supply` | напряжение входа просело или вход перестал годиться для нагрева (потерян PD-контракт) | `fw/app/regulator.h:13` |
 | `Tilt sensor went quiet` | `Ran 2 min` | акселерометр умолк | `fw/app/regulator.h:14` |
-| `The plate was removed` | `Ran 2 min` | модуль вынули на ходу | `fault_run()` в `fw/app/main.c` |
-| `The plate was changed` | `Ran 2 min` | модуль сменили на ходу | `fault_run()` в `fw/app/main.c` |
+| `Lost the tip` | `Check it is seated` | у переходника R жала вне 2,00–7,00 Ом в одном замере (замер раз в 30 с) | `fw/app/regulator.h` |
+| `Tip sensor went quiet` | `Check it is seated` | у переходника PC5 выше 4000 два чтения подряд или температура жала ниже −40,0 °C с одного чтения (замкнутый датчик) | `fw/app/regulator.h` |
+| `Tip too hot to read` | `Let it cool down` | у переходника код PC5 выше вершины полинома класса | `fw/app/regulator.h` |
+| `The plate was removed` | `Ran 2 min` | модуль вынули на ходу (у переходника `The iron was removed`) | `fault_run()` в `fw/app/main.c` |
+| `The plate was changed` | `Ran 2 min` | модуль сменили на ходу (у переходника `The iron was changed`) | `fault_run()` в `fw/app/main.c` |
 | `Step 4 was too slow` | `It stuck at 150C` | шаг не взял цель за свой предел | `fault_run()` в `fw/app/main.c`, `fw/app/profile.c` |
 
 ### Настройки
@@ -464,8 +470,9 @@ USB (на картинке плитка на USB-C) или штекер DC. По
 
 | Нижняя строка | Когда | Откуда |
 | --- | --- | --- |
-| `No plate contact` | сопротивление в покое вне 2–10 Ом | `fw/app/regulator.h:25-26` |
-| `Tilt sensor is dead` | акселерометр не отвечает | `fw/app/regulator.h:24` |
+| `No plate contact` | у плиты сопротивление в покое вне 2–10 Ом | `fw/app/regulator.h:31-36` |
+| `No tip contact` | у переходника сопротивление вне окна класса (SA80 4,00–6,50 Ом, остальные 2,00–6,50) | `fw/app/regulator.h:31-36` |
+| `Tilt sensor is dead` | акселерометр не отвечает (у переходника наклон не проверяется) | `fw/app/regulator.h:31-36` |
 
 Всё остальное, что мешает старту, известно заранее: треугольника старта нет, а причина написана в
 нижней
@@ -474,7 +481,10 @@ USB (на картинке плитка на USB-C) или штекер DC. По
 | Нижняя строка | Когда | Откуда |
 | --- | --- | --- |
 | `Put a plate on to start` | в гнезде ничего | `start_block()` в `fw/app/main.c` |
-| `This tip cannot heat yet` | в гнезде переходник | `start_block()` в `fw/app/main.c` |
+| `Tip sensor is open` | в гнезде переходник, PC5 от 4001 | `start_block()` в `fw/app/main.c` |
+| `Tip sensor is shorted` | в гнезде переходник, температура жала ниже −40,0 °C | `start_block()` в `fw/app/main.c` |
+| `Tip is too hot to read` | в гнезде переходник, код PC5 выше вершины полинома класса | `start_block()` в `fw/app/main.c` |
+| `Programs need a plate` | выбрана программа, а в гнезде переходник | `program_block()` в `fw/app/main.c` |
 | `USB power cannot heat` | питание от USB-C, а контракта PD от 8 В нет | `start_block()` в `fw/app/main.c` |
 | `Power too low to heat` | на выбранном входе меньше 8 В | `fw/app/regulator.h:17` |
 | `Bad program, line 5` | выбранная программа не разобралась | `program_block()` в `fw/app/main.c`, `fw/app/disk.h:18` |

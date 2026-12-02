@@ -12,6 +12,10 @@
  * deadline, and the setpoint of a profile already moves by time. The stock's reflow addition r* += r* (target - T) /
  * 1500 is not applied in a profile.
  *
+ * A soldering iron adapter has a regulator of its own beside this (adapter_pid 0x080227D0, adapter_fault_flags
+ * 0x08026644): a PID on the temperature, not on the rate, whose output is the burst in milliseconds, 0-500, in a loop
+ * that times itself instead of keeping a period. See adapter_cycle() below.
+ *
  * The protections are checked every 200 ms, as app_status_200ms 0x08025884 does: those of plate_fault_flags
  * 0x0801DB7C, the tilt (tilt.c) and the supply dip below 4500 mV, which switches the heater off; the stock also drives
  * PC1 and restarts the application when VIN comes back, both left out. The stock's TIME OVER (HotOvrTim in Heat) is left out by the owner's choice: constant
@@ -50,6 +54,24 @@
 #define R_OK_MIN_COHM       200u
 #define R_OK_MAX_COHM       700u
 
+/* The adapter's regulator, all in 0.1 C. The PID's integral is kept times 10, so that the stock's e * 0.1 per
+ * iteration loses nothing. */
+#define A_BURST_MAX_MS      500
+#define A_PAUSE_MS          40u             /* between a burst and the next reading */
+#define A_R_PERIOD_MS       30000u          /* the resistance is measured this often, in that pause */
+#define A_LOG_MS            1000u           /* the loop runs several times a second; one line of the log a second */
+#define A_DEAD_ZONE         30              /* Kp is off inside +-3.0 C */
+#define A_COUNT_BAND        30              /* above the target by more than 3.0 C an iteration is counted ... */
+#define A_COUNT_LIMIT       10              /* ... and from the eleventh the integral is zeroed */
+#define A_COUNT_RESET_BAND  100             /* above the target by more than 10.0 C the count starts over */
+#define A_I_OFF_E           400             /* with the target 40.0 C away or more the integral does not grow */
+#define A_I_MAX             30000           /* 3000 */
+#define A_I_NEG_MIN         (-50)           /* -5 */
+#define A_I_ZERO_BAND       50              /* above the target by more than 5.0 C the integral is zeroed and off */
+#define A_KD_E_POS          10              /* Kd is off for e above 1.0 C and falling ... */
+#define A_KD_E_NEG          (-6)            /* ... and for e below -0.6 C and rising */
+#define A_OPEN_RUN          2               /* readings of PC5 above 4000 in a row */
+
 struct gains {
     uint16_t period_ms;
     int16_t kp, ki, kd;                     /* times 100 */
@@ -65,8 +87,28 @@ static const struct gains gains[] = {
     [PLATE_CP50]    = { 500, 100, 15, 10 },
 };
 
+/* adapter_pid's gains, times 100, by module class. */
+struct adapter_gains {
+    int16_t kp, ki, kd;
+};
+
+static const struct adapter_gains adapter_gains[] = {
+    [MODULE_SA80]  = { 200, 350,  40 },
+    [MODULE_SA115] = {  10,  50,  30 },
+    [MODULE_SA210] = {  50,  30,  10 },
+    [MODULE_SA245] = {  80,  10, 200 },
+};
+
+struct adapter_pid {
+    int32_t integral;                       /* times 10 */
+    int32_t e_prev;
+    uint8_t count;                          /* iterations in a row with the tip above the target by 3.0 C or more */
+    bool primed;                            /* e_prev holds an error */
+};
+
 struct regulator {
     bool active, enabled, boost;
+    uint8_t cls;                            /* enum module_class */
     uint8_t subtype;
     const struct gains *g;
     int16_t target_dc;                      /* 0x200009A6 */
@@ -89,6 +131,17 @@ struct regulator {
     uint32_t check_ms;
     uint8_t bad_r, pc5_high, low_vin, body_hot; /* 0x20000993, 0x20000996, 0x20000994, 0x20000995 */
     uint8_t no_power;                       /* ours: checks in a row with an input that cannot heat */
+
+    /* An adapter: the tip as read at rest, the PID, the loop's clock. Its pc5_high above counts fresh readings, not
+     * 200-ms checks; its bad_r is not used, one bad measurement of R is a fault at once. */
+    struct tip_reading tip;
+    struct adapter_pid apid;
+    uint32_t next_ms;                       /* the next reading is not due before this */
+    uint32_t r_ms;                          /* the last measurement of R */
+    uint32_t cycle_ms;                      /* the last reading, and the burst it gave, for output_pct */
+    uint32_t last_burst_ms;
+    uint32_t log_ms;
+    enum regulator_fault fault;             /* what the last reading or measurement found, for regulator_check */
 };
 
 static struct regulator reg;
@@ -100,11 +153,12 @@ static int16_t boost_limit(int16_t target_dc)
     return (int16_t)(((int32_t)target_dc * 10000 - 2494100) / 9474);
 }
 
-enum regulator_fault regulator_start(uint8_t subtype, uint32_t now_ms)
+enum regulator_fault regulator_start(const struct module *m, uint32_t now_ms)
 {
     uint32_t vin = heater_vin_mv();
     uint32_t pd_mv = 0, pd_ma = 0;
     bool pd_live = pd_contract(&pd_mv, &pd_ma);
+    bool adapter = m->cls >= MODULE_SA80;
     int16_t xyz[3];
     uint16_t r;
 
@@ -113,29 +167,47 @@ enum regulator_fault regulator_start(uint8_t subtype, uint32_t now_ms)
                    (unsigned long)vin, pd_live ? "yes" : "no", (unsigned long)pd_mv);
         return REGULATOR_LOW_VOLTAGE;
     }
-    /* With the tilt setting off the plate heats whatever the accelerometer says, or whether it answers at all. */
-    if (settings_get(SETTING_TILT) != 0 && !tilt_read(xyz)) {
+    /* With the tilt setting off the plate heats whatever the accelerometer says, or whether it answers at all. An
+     * adapter has no tilt check. */
+    if (!adapter && settings_get(SETTING_TILT) != 0 && !tilt_read(xyz)) {
         log_printf("heat refused: the tilt sensor does not answer\n");
         return REGULATOR_NO_TILT;
     }
     heater_off();
-    r = heater_rmeas_idle();
+    r = adapter ? heater_rmeas_adapter(m->cls) : heater_rmeas_idle();
+    if (adapter && !heater_adapter_r_accepted(m->cls, r)) {
+        r = 0;                              /* outside the window of its class */
+    }
     if (r == 0) {
         log_printf("heat refused: no valid resistance in idle\n");
-        return REGULATOR_NO_PLATE;
+        return adapter ? REGULATOR_NO_TIP : REGULATOR_NO_PLATE;
     }
     reg = (struct regulator){ 0 };
-    reg.subtype = subtype <= PLATE_CP50 ? subtype : PLATE_UNKNOWN;
+    reg.cls = m->cls;
+    reg.subtype = m->subtype <= PLATE_CP50 ? m->subtype : PLATE_UNKNOWN;
     reg.g = &gains[reg.subtype];
     reg.last_ms = now_ms - reg.g->period_ms;
     reg.tick_ms = now_ms - TICK_MS;
     reg.check_ms = now_ms;
+    reg.next_ms = now_ms;
+    reg.r_ms = now_ms;
+    reg.cycle_ms = now_ms;
+    reg.log_ms = now_ms - A_LOG_MS;
     reg.enabled = true;
     reg.active = true;
-    tilt_restart();
-    heater_begin(vin);
-    log_printf("heat: subtype %u, period %u ms, VIN %lu mV, R %u.%02u ohm, duty %u %%\n", reg.subtype,
-               reg.g->period_ms, (unsigned long)vin, r / 100u, r % 100u, heater_duty_pct());
+    if (adapter) {
+        module_adapter_read(reg.cls, &reg.tip);
+    } else {
+        tilt_restart();
+    }
+    heater_begin(vin, m->cls);
+    if (adapter) {
+        log_printf("heat: %s, VIN %lu mV, R %u.%02u ohm, duty %u %%\n", module_adapter_name(reg.cls),
+                   (unsigned long)vin, r / 100u, r % 100u, heater_duty_pct());
+    } else {
+        log_printf("heat: subtype %u, period %u ms, VIN %lu mV, R %u.%02u ohm, duty %u %%\n", reg.subtype,
+                   reg.g->period_ms, (unsigned long)vin, r / 100u, r % 100u, heater_duty_pct());
+    }
     return REGULATOR_OK;
 }
 
@@ -281,12 +353,169 @@ static void period(uint32_t now_ms)
     }
 }
 
+/*
+ * adapter_pid 0x080227D0: a PID on the temperature, e = target - T, in 0.1 C. The integral is kept for the iteration,
+ * not for the time - as the stock's is - so a loop that runs faster winds it up faster. The gates, in the stock's
+ * order:
+ *   - above the target by more than 3.0 C an iteration is counted, and from the eleventh the integral is zeroed; above
+ *     it by more than 10.0 C, or below it, the count starts over;
+ *   - with e at 40.0 C or more the integral is off for this iteration; otherwise, with the count at 0, it takes
+ *     e * 0.1 and stops at 3000;
+ *   - above the target the integral is zeroed and off when it is by more than 5.0 C, else kept from below -5;
+ *   - Kd is off for e above 1.0 C and falling, and for e below -0.6 C and rising; Kp inside +-3.0 C.
+ * out = Kp e + Ki I + Kd (e - e_prev) in ms, held to 0-500; the sum comes out of one truncation, as the stock's float
+ * sum is cast once. e_prev starts as the first error, so the first iteration has no step to differentiate.
+ */
+static int32_t adapter_pid(struct adapter_pid *p, const struct adapter_gains *g, int32_t target_dc, int32_t t_dc)
+{
+    int32_t e = target_dc - t_dc;
+    bool kp_on = e > A_DEAD_ZONE || e < -A_DEAD_ZONE;
+    bool ki_on = true, kd_on = true;
+    int32_t out;
+
+    if (!p->primed) {
+        p->primed = true;
+        p->e_prev = e;
+    }
+    if (t_dc > target_dc + A_COUNT_BAND) {
+        if (p->count < 255u) {
+            p->count++;
+        }
+        if (p->count > A_COUNT_LIMIT) {
+            p->integral = 0;
+        }
+    }
+    if (t_dc > target_dc + A_COUNT_RESET_BAND || t_dc < target_dc) {
+        p->count = 0;
+    }
+    if (e >= A_I_OFF_E) {
+        ki_on = false;
+    } else if (p->count == 0) {
+        p->integral += e;
+        p->integral = p->integral > A_I_MAX ? A_I_MAX : p->integral;
+    }
+    if (t_dc > target_dc) {
+        if (t_dc - target_dc > A_I_ZERO_BAND) {
+            ki_on = false;
+            p->integral = 0;
+        } else if (p->integral < A_I_NEG_MIN) {
+            p->integral = A_I_NEG_MIN;
+        }
+    }
+    if ((e > A_KD_E_POS && e < p->e_prev) || (e < A_KD_E_NEG && e > p->e_prev)) {
+        kd_on = false;
+    }
+    /* times 1000: Kp, Kd times 100 against e in 0.1 C, which is 10 of 1 C; Ki against the integral times 10 */
+    out = ((kp_on ? g->kp * e * 10 : 0) + (ki_on ? g->ki * p->integral : 0)
+           + (kd_on ? g->kd * (e - p->e_prev) * 10 : 0)) / 1000;
+    p->e_prev = e;
+    return out < 0 ? 0 : out > A_BURST_MAX_MS ? A_BURST_MAX_MS : out;
+}
+
+/*
+ * What the loop does when a burst is over, or when there was none to give: the resistance, if 30 s have passed since
+ * the last measurement of it, in place of the 40-ms pause; the pause otherwise. The stock reads the same R in three
+ * checks 200 ms apart, so that one bad measurement of the 30 s stops the heating in 600 ms. Here the first bad one
+ * does, at the next check: counting three measurements would keep heating on a power worked out from an old R for 90 s.
+ * A good one asks for the duty limit to be worked out again from the new R, in the next burst, as the plate's path does
+ * after its first measurement.
+ */
+static void adapter_pause(uint32_t now_ms)
+{
+    if (now_ms - reg.r_ms >= A_R_PERIOD_MS) {
+        uint16_t r = heater_rmeas_adapter(reg.cls);
+
+        reg.r_ms = now_ms;
+        if (r >= R_OK_MIN_COHM && r <= R_OK_MAX_COHM) {
+            heater_request_vin_sampling();
+        } else if (reg.fault == REGULATOR_OK) {
+            reg.fault = REGULATOR_NO_TIP;
+        }
+    } else {
+        heater_end_burst();
+    }
+    reg.next_ms = now_ms + A_PAUSE_MS;
+}
+
+/*
+ * One reading, one PID, one burst: the loop of adapter_pid's caller, from HEATER_IDLE. The tip is read at rest, and
+ * the burst runs with the lines as the reading leaves them, in LINES_NTC. What the reading is is judged on the spot, one reading at a time, because the 200-ms checks would see the same
+ * number several times between two readings:
+ *   - PC5 above 4000 twice in a row is the open sensor of the stock, REGULATOR_TIP_OPEN;
+ *   - ours, a tip below -40.0 C (TIP_SHORT: a shorted sensor reads far below any real temperature, and with no thermal
+ *     mass to wait out the PID would give full bursts for ever) is the same REGULATOR_TIP_OPEN, at the first reading;
+ *   - ours, a code above the top of the class's polynomial is REGULATOR_TIP_PEAK at once: the SA115 and the SA210 read
+ *     lower above their code 2659 and 2783, so a tip running away would look like one cooling down and be given more
+ *     power. 476 C and more, far above the 400 C of the setting, so no noise of the reading gets there.
+ * A reading that is not a temperature gives no burst. regulator_check() takes the fault from here.
+ */
+static void adapter_cycle(uint32_t now_ms)
+{
+    int32_t out = 0;
+    uint32_t span = now_ms - reg.cycle_ms;
+
+    if ((int32_t)(now_ms - reg.next_ms) < 0 || reg.fault != REGULATOR_OK) {
+        return;
+    }
+    module_adapter_read(reg.cls, &reg.tip);
+    reg.pc5_high = reg.tip.state == TIP_FAULT ? reg.pc5_high + 1u : 0u;
+    if (reg.pc5_high >= A_OPEN_RUN) {
+        reg.fault = REGULATOR_TIP_OPEN;
+    } else if (reg.tip.state == TIP_SHORT) {
+        reg.fault = REGULATOR_TIP_OPEN;
+    } else if (reg.tip.state == TIP_ABOVE_PEAK) {
+        reg.fault = REGULATOR_TIP_PEAK;
+    } else if (reg.tip.state == TIP_OK) {
+        out = adapter_pid(&reg.apid, &adapter_gains[reg.cls], reg.target_dc, reg.tip.dc);
+    }
+    /* What the heater did over the cycle that ends now, for the watts on the screen; none before the first one. */
+    reg.output_pct = span == 0 ? 0u : reg.last_burst_ms < span ? (uint8_t)(reg.last_burst_ms * 100u / span) : 100u;
+    reg.cycle_ms = now_ms;
+    reg.last_burst_ms = (uint32_t)out;
+
+    if (now_ms - reg.log_ms >= A_LOG_MS) {
+        char t_text[12], target_text[12], i_text[12];
+
+        reg.log_ms = now_ms;
+        put_dc(t_text, reg.tip.dc);
+        put_dc(target_text, reg.target_dc);
+        put_dc(i_text, reg.apid.integral);
+        log_printf("reg: T %s set %s e %ld I %s n %u burst %ld ms R %u.%02u VIN %lu\n", t_text, target_text,
+                   (long)(reg.target_dc - reg.tip.dc), i_text, reg.apid.count, (long)out,
+                   heater_resistance() / 100u, heater_resistance() % 100u, (unsigned long)heater_vin_mv());
+    }
+    if (out >= 1 && reg.fault == REGULATOR_OK) {
+        heater_burst((uint32_t)out);
+    } else {
+        adapter_pause(now_ms);
+    }
+}
+
+static void adapter_tick(uint32_t now_ms)
+{
+    switch (heater_phase()) {
+    case HEATER_IDLE:
+        adapter_cycle(now_ms);
+        break;
+    case HEATER_BURST:
+        heater_vin_sampling(now_ms);
+        break;
+    case HEATER_RMEAS:
+        adapter_pause(now_ms);
+        break;
+    }
+}
+
 void regulator_tick(uint32_t now_ms)
 {
     if (!reg.active || !reg.enabled || now_ms - reg.tick_ms < TICK_MS) {
         return;
     }
     reg.tick_ms = now_ms;
+    if (reg.cls >= MODULE_SA80) {
+        adapter_tick(now_ms);
+        return;
+    }
     switch (heater_phase()) {
     case HEATER_IDLE:
         period(now_ms);
@@ -306,19 +535,23 @@ void regulator_tick(uint32_t now_ms)
 
 /*
  * app_status_200ms with plate_fault_flags and tilt_check: VIN below 4500 mV switches the heater off at once; else every
- * counter moves on every check, and the first fault in the stock's order is reported.
+ * counter moves on every check, and the first fault in the stock's order is reported. An adapter has the supply
+ * checks only, no tilt and no module NTC; what its tip and its R say was judged when they were read (adapter_cycle,
+ * adapter_pause) and comes out here as reg.fault.
  */
 enum regulator_fault regulator_check(uint32_t now_ms)
 {
     bool no_plate = false, low = false, hot = false;
+    bool adapter;
     uint32_t vin;
     uint16_t r;
-    enum tilt_state tilt;
+    enum tilt_state tilt = TILT_OK;
 
     if (!reg.active || now_ms - reg.check_ms < CHECK_MS) {
         return REGULATOR_OK;
     }
     reg.check_ms = now_ms;
+    adapter = reg.cls >= MODULE_SA80;
 
     vin = heater_vin_mv();
     if (vin < VIN_DIP_MV) {
@@ -326,23 +559,32 @@ enum regulator_fault regulator_check(uint32_t now_ms)
         log_printf("reg: VIN %lu mV below 4500, heater off\n", (unsigned long)vin);
         return REGULATOR_LOW_VOLTAGE;
     }
-    tilt = settings_get(SETTING_TILT) != 0 ? tilt_check() : TILT_OK;
-    r = heater_resistance();
-    if (r >= R_OK_MIN_COHM && r <= R_OK_MAX_COHM) {
-        reg.bad_r = 0;
-    } else if (reg.bad_r < 2u) {
-        reg.bad_r++;
-    } else {
-        no_plate = true;
-    }
-    if (reg.pc5 <= TC_OPEN_CODE) {
-        reg.pc5_high = 0;
-    } else if (reg.pc5_high == 0) {
-        reg.pc5_high = 1;
-    } else {
-        reg.pc5_high = 0;
-        reg.pc5 = 0;
-        no_plate = true;
+    if (!adapter) {
+        tilt = settings_get(SETTING_TILT) != 0 ? tilt_check() : TILT_OK;
+        r = heater_resistance();
+        if (r >= R_OK_MIN_COHM && r <= R_OK_MAX_COHM) {
+            reg.bad_r = 0;
+        } else if (reg.bad_r < 2u) {
+            reg.bad_r++;
+        } else {
+            no_plate = true;
+        }
+        if (reg.pc5 <= TC_OPEN_CODE) {
+            reg.pc5_high = 0;
+        } else if (reg.pc5_high == 0) {
+            reg.pc5_high = 1;
+        } else {
+            reg.pc5_high = 0;
+            reg.pc5 = 0;
+            no_plate = true;
+        }
+        if (module_ntc_dc(adc_read_avg5(ADC_CH_PA3)) <= BODY_HOT_DC) {
+            reg.body_hot = 0;
+        } else if (reg.body_hot == 0) {
+            reg.body_hot = 1;
+        } else {
+            hot = true;
+        }
     }
     if (vin >= REGULATOR_VIN_MIN_MV) {
         reg.low_vin = 0;
@@ -365,12 +607,10 @@ enum regulator_fault regulator_check(uint32_t now_ms)
         log_printf("reg: the input cannot heat any more, source %u\n", heater_source());
         low = true;
     }
-    if (module_ntc_dc(adc_read_avg5(ADC_CH_PA3)) <= BODY_HOT_DC) {
-        reg.body_hot = 0;
-    } else if (reg.body_hot == 0) {
-        reg.body_hot = 1;
-    } else {
-        hot = true;
+    if (adapter && reg.fault != REGULATOR_OK) {
+        heater_off();
+        log_printf("reg: adapter fault %u, heater off\n", reg.fault);
+        return reg.fault;
     }
     return no_plate ? REGULATOR_NO_PLATE
          : tilt == TILT_OVER ? REGULATOR_OVER_TURN
@@ -378,6 +618,15 @@ enum regulator_fault regulator_check(uint32_t now_ms)
          : low ? REGULATOR_LOW_VOLTAGE
          : tilt == TILT_NO_SENSOR ? REGULATOR_NO_TILT
          : REGULATOR_OK;
+}
+
+bool regulator_tip(struct tip_reading *r)
+{
+    if (!reg.active || reg.cls < MODULE_SA80) {
+        return false;
+    }
+    *r = reg.tip;
+    return true;
 }
 
 uint8_t regulator_output_pct(void)

@@ -516,7 +516,8 @@ const nowModule = () => MODULES[S.module];
 const vinMv = () => H.vin_mv !== null ? H.vin_mv : nowPower().mv;
 /* The plate as everything sees it: the measured temperature plus the tip offset (fw/app/module.c). */
 const plateC = () => S.T + SET[SET_TIP] / 10;
-const plateKnown = () => nowModule().kind === "plate";
+/* An iron adapter reads its tip now, so its temperature is known too (fw/app/module.c, module_adapter_read). */
+const plateKnown = () => nowModule().kind !== "none";
 const maxC = () => nowModule().max;
 
 /* A span of time as the bars write it: seconds up to 100 seconds, minutes beyond that. */
@@ -549,7 +550,6 @@ const selProg = () => S.sel !== 0 && !selSettings() ? DISK[S.sel - 1] : null;
 function startBlock() {
   const m = nowModule();
   if (m.kind === "none") return "Put a plate on to start";
-  if (m.kind !== "plate") return "This tip cannot heat yet";
   if (S.power !== "dc" && !nowPower().pd) return "USB power cannot heat";
   if (vinMv() < VIN_MIN_MV) return "Power too low to heat";
   return null;
@@ -557,6 +557,7 @@ function startBlock() {
 /* The same for the program of the selected row. */
 function programBlock(p) {
   if (!p) return null;
+  if (nowModule().kind !== "plate") return "Programs need a plate";
   if (p.bad) return "Bad program, line " + p.bad;
   const i = p.steps.findIndex(s => s.target > maxC());
   if (i >= 0) return "Line " + (i + 2) + " asks too much heat";

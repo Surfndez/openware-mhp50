@@ -56,10 +56,33 @@ void heater_off(void);
 uint16_t heater_rmeas_idle(void);
 
 /*
- * The start of a run, after heater_rmeas_idle(): the duty limit from vin_mv and that resistance, as the stock enters
- * Heat (ui_task_75ms 0x080176A0); VIN sampling asked for, as ui_heat_screen 0x08027090 does.
+ * The resistance of a soldering iron adapter's tip (enum module_class SA80 to SA245), as the stock measures it
+ * (adapter_rmeas 0x08025400, FUN_08026500): V1 with PB13 = 1 and a pulse of about 10 us at CCR4 = 5, the lines in
+ * LINES_TIP, 40 ms later; V2 with PB13 = 0, the lines in LINES_RES, 30 ms later, on PC5, or on PB0 for the SA245,
+ * which has no V1. Stores and returns it, 0.01 ohm, 0 outside 2.00-10.00 ohm or with V2 at 4001 or more - a sanity
+ * range only; the window the stock accepts a tip in at the start is heater_adapter_r_accepted(). Takes about
+ * 75 ms, calling board_idle() while it waits; from HEATER_IDLE, or from HEATER_RMEAS in place of heater_end_burst():
+ * either way it ends in HEATER_IDLE with PB13 = 0 and the lines in LINES_RES.
  */
-void heater_begin(uint32_t vin_mv);
+uint16_t heater_rmeas_adapter(uint8_t cls);
+
+/*
+ * Whether r, 0.01 ohm, is inside the window the stock accepts a tip of the class cls in at the start of heating
+ * (docs/mhp50.md 5): 4.00-6.50 ohm for the SA80, 2.00-6.50 ohm for the SA115, SA210 and SA245. Not the protection
+ * of a run, which is the stock's wider 2.00-7.00 ohm (adapter_fault_flags 0x08026644, kept in regulator.c).
+ */
+bool heater_adapter_r_accepted(uint8_t cls, uint16_t r);
+
+/* A burst is over and nothing is to be measured: PB13 = 0 and HEATER_IDLE again. From HEATER_RMEAS. */
+void heater_end_burst(void);
+
+/*
+ * The start of a run, after heater_rmeas_idle() or heater_rmeas_adapter(): the duty limit from vin_mv and that
+ * resistance, as the stock enters Heat (ui_task_75ms 0x080176A0); VIN sampling asked for, as ui_heat_screen
+ * 0x08027090 does. cls is the module class (enum module_class): a soldering iron adapter gets the duty and the watts
+ * of its own power model and the power limit of its class, a plate the plate's.
+ */
+void heater_begin(uint32_t vin_mv, uint8_t cls);
 
 /* Ask for the next VIN sampling during bursts (plate_vin_sample_req 0x0801CE38). */
 void heater_request_vin_sampling(void);
@@ -97,10 +120,16 @@ uint16_t heater_resistance(void);
 /* The PWM duty a burst runs at now, percent. */
 uint8_t heater_duty_pct(void);
 
-/* The watts the plate takes this second: V^2 / R times the duty during a burst, 0 when no burst is on or R is unknown. */
+/*
+ * The watts the plate takes this second: V^2 / R times the duty during a burst, 0 when no burst is on or R is unknown;
+ * an adapter's tip takes V^2 / R times (1 - k) d^2 + k d, d the duty and k of its class.
+ */
 uint32_t heater_power_w(void);          /* of a burst; over a regulator period it is this x regulator_output_pct() */
 
-/* The watts the input allows the plate: the DC setting, the power of the PD contract on USB-C, 0 without a contract. */
-uint32_t heater_power_limit_w(void);
+/*
+ * The watts the input allows the plate: the DC setting, the power of the PD contract on USB-C, 0 without a contract.
+ * For an adapter class (SA80 to SA245) the lesser of that and what the class takes: 36, 30, 60 and 140 W.
+ */
+uint32_t heater_power_limit_w(uint8_t cls);
 
 #endif

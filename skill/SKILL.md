@@ -129,19 +129,22 @@ When the word is given, a long press of the right button starts what is selected
 the same press stops it. The row of manual heating is the exception: a long right there only opens the choice of a
 temperature, and the heating starts with the next long right, on a preset row (100 C by default) or on the screen of
 manual heating behind "Set by hand". The firmware refuses a start it knows will not work and says why on the screen: an adapter
-in the socket (`This tip cannot heat yet`), power from USB-C with no PD contract of 8 V or more
+in the socket whose tip does not read (`Tip sensor is open`, `Tip is too hot to read`), a program selected with an iron
+adapter in the socket (`Programs need a plate`), power from USB-C with no PD contract of 8 V or more
 (`USB power cannot heat`), an input below 8 V (`Power too low to heat`), an empty socket
 (`Put a plate on to start`). Two more are only found at the press
 itself, when the plate is measured and the accelerometer asked, and they answer in red on the screen the start came
-from: a silent accelerometer (`Tilt sensor is dead`) and a heater resistance outside 2.00-10.00 ohm
-(`No plate contact`).
+from: a silent accelerometer (`Tilt sensor is dead`, a plate only) and a heater resistance outside its window
+(a plate 2.00-10.00 ohm, an iron adapter the window of its class: SA80 4.00-6.50 ohm, the others 2.00-6.50)
+(`No plate contact`; `No tip contact` for an iron adapter).
 
 The command channel starts and stops the same runs: `TEMP <C>` and `HEAT ON` for constant temperature,
 `PROG:RUN "<file>"` for a profile, `HEAT OFF` to stop either. A refused start leaves `-221,"<the words of the screen>"`
 in the error queue (`SYST:ERR?`); `MEAS?` carries `BLOCK`, the reason a start would be refused right now, before trying.
 
 The protections stop a run on their own and show the reason until the next start: `Lost the plate`, `Tipped over`,
-`Too hot inside`, `Power dropped`, `Tilt sensor went quiet`, `The plate was removed`, `The plate was changed`. There is no time limit in
+`Too hot inside`, `Power dropped`, `Tilt sensor went quiet`, `The plate was removed`, `The plate was changed`; an iron adapter adds `Lost the tip`,
+`Tip sensor went quiet`, `Tip too hot to read`, and says `The iron was removed` / `The iron was changed`. There is no time limit in
 constant temperature - it heats until it is stopped.
 
 ## What never to do

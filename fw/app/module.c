@@ -5,7 +5,9 @@
  *   - with no answer, an adapter is told by the voltage on PA3 with PB12 driven high (module_detect_step 0x08016174,
  *     its step 2; adapter_classify_id 0x0801D044);
  *   - the plate temperature is the thermocouple on PC5 by the subtype's line plus the module NTC on PA3
- *     (plate_tc_to_temp 0x0801B9AC, plate_ntc_temp 0x0801DD22, ntc_table_lookup 0x08013DDC), TempCalib 0.
+ *     (plate_tc_to_temp 0x0801B9AC, plate_ntc_temp 0x0801DD22, ntc_table_lookup 0x08013DDC), TempCalib 0;
+ *   - an adapter's tip temperature is the thermocouple on PC5 by the class's quadratic polynomial plus the module NTC
+ *     (adapter_tc_to_temp 0x0801BAAC), with PB12 and PA3 driven for each reading (module_lines_mode 0x08015A12).
  * The EEPROM gets reset pulses, Read ROM, Skip ROM and Read Memory: nothing that writes it. The stock goes on to
  * measure the heater resistance through PB13; that is left out.
  *
@@ -22,6 +24,8 @@
 #include "settings.h"
 
 #define PIN_OW              12              /* PB12 */
+#define PIN_ID              3               /* PA3 */
+#define LINES_SETTLE_MS     2u              /* module_lines_mode 0x08015A12 waits it after every change */
 
 #define OW_READ_ROM         0x33u
 #define OW_SKIP_ROM         0xCCu
@@ -30,7 +34,7 @@
 #define EEPROM_NAME_WORDS   10u             /* the name: 10 halfwords from address 0, then its CRC in two halfwords */
 #define EEPROM_READ_LEN     24u
 
-#define ADAPTER_SETTLE_MS   42u             /* module_lines_mode(4) waits 2 ms, step 2 another 40 */
+#define ADAPTER_SETTLE_MS   40u             /* after module_lines_mode(LINES_ID), which waits 2 ms itself: step 2 of 42 */
 #define SETTLE_STEP_US      100u
 #define ADAPTER_READS       10u
 #define ADAPTER_MATCHES     3u              /* in a row: a class; misses in a row: none */
@@ -39,6 +43,12 @@
 
 #define TC_OPEN_CODE        4000u           /* above it the stock reports 500.0 deg C */
 #define TC_OPEN_DC          5000
+#define TIP_FAULT_CODE      4001u           /* an adapter's PC5 from it on: an open sensor, as plate_tc_to_temp reads it */
+/*
+ * A tip below this is not a temperature but a dead sensor: a shorted PC5 near 0 puts the SA115 polynomial at -584 C.
+ * -40 C is below any room and any plausible cold junction, so no real tip or NTC gets there.
+ */
+#define TIP_MIN_DC          (-400)
 #define PLATE_CALIB_K       1000            /* (2800 - TempCalib) * 1000 / 2800, plate_set_calib 0x0801CF00 */
 
 /* Module NTC on PA3 (0x0803D3D8 in the stock image): the code at T = i / 2 - 30 deg C, -30..125 deg C. */
@@ -102,6 +112,24 @@ static const struct adapter_windows adapters[] = {
     { MODULE_SA210, 2, { 1383, 2046 } },
     { MODULE_SA245, 2, { 1513, 2349 } },
     { MODULE_SA80,  4, { 2768, 3368, 1668, 1865 } },
+};
+
+/*
+ * adapter_tc_to_temp 0x0801BAAC: dx = (int16_t)(code - off), T = a2 * dx^2 + a1 * dx + a0 in 0.1 deg C, then the
+ * module NTC. The stock's floats are kept as integers: a1 and a0 times 1000, a2 times 10^6, so the sum is in
+ * 0.001 * 0.1 deg C. max_code is the top of the parabola: above it the reading falls while the tip gets hotter.
+ */
+struct tip_poly {
+    int16_t off;
+    int32_t a1, a2, a0;
+    uint16_t max_code;
+};
+
+static const struct tip_poly tip_polys[] = {
+    [MODULE_SA80]  = { 487, 1506,   -90, -35307, 4095 },
+    [MODULE_SA115] = { 879, 5341, -1500,   +6420, 2659 },
+    [MODULE_SA210] = { 877, 5336, -1400,   +2807, 2783 },
+    [MODULE_SA245] = { 864, 1734,   -40, -59267, 4095 },
 };
 
 static const char *const adapter_names[] = {
@@ -312,8 +340,7 @@ static uint8_t adapter_detect(void)
     uint8_t cls = MODULE_NONE;
     unsigned hits = 0, misses = 0;
 
-    gpio_set(GPIOB, PIN_OW);
-    gpio_cfg(GPIOB, PIN_OW, GPIO_OUT_PP);
+    module_lines_mode(LINES_ID);
     for (unsigned i = 0; i < ADAPTER_SETTLE_MS * 1000u / SETTLE_STEP_US; i++) {
         delay_us(SETTLE_STEP_US);
         board_idle();
@@ -341,12 +368,47 @@ static uint8_t adapter_detect(void)
     return MODULE_NONE;
 }
 
+static unsigned lines_mode;
+
+/* module_lines_mode 0x08015A12 with pb12_drive 0x08014B04 and pa3_drive 0x08029958: the level is set before the pin's
+ * mode changes, so a line never takes a level it was not told. */
+void module_lines_mode(unsigned mode)
+{
+    bool pb12_open_drain = mode == LINES_REST;
+    bool pb12_high = mode != LINES_NTC;
+    bool pa3_driven = mode == LINES_RES || mode == LINES_TIP;
+    bool pa3_high = mode == LINES_TIP;
+
+    if (pb12_high) {
+        gpio_set(GPIOB, PIN_OW);
+    } else {
+        gpio_clear(GPIOB, PIN_OW);
+    }
+    gpio_cfg(GPIOB, PIN_OW, pb12_open_drain ? GPIO_OUT_OD : GPIO_OUT_PP);
+    if (pa3_driven) {
+        if (pa3_high) {
+            gpio_set(GPIOA, PIN_ID);
+        } else {
+            gpio_clear(GPIOA, PIN_ID);
+        }
+        gpio_cfg(GPIOA, PIN_ID, GPIO_OUT_PP);
+    } else {
+        gpio_cfg(GPIOA, PIN_ID, GPIO_ANALOG);
+    }
+    lines_mode = mode;
+    delay_ms(LINES_SETTLE_MS);
+}
+
+unsigned module_lines_get(void)
+{
+    return lines_mode;
+}
+
 void module_init(void)
 {
     RCC->AHBPCENR |= RCC_CRCEN;
     RCC->APB2PCENR |= RCC_IOPBEN;
-    gpio_set(GPIOB, PIN_OW);
-    gpio_cfg(GPIOB, PIN_OW, GPIO_OUT_OD);
+    module_lines_mode(LINES_REST);
 }
 
 /*
@@ -380,8 +442,7 @@ void module_detect(struct module *m)
     m->name_valid = false;
     m->name[0] = '\0';
 
-    gpio_set(GPIOB, PIN_OW);
-    gpio_cfg(GPIOB, PIN_OW, GPIO_OUT_OD);
+    module_lines_mode(LINES_REST);
     if (!ow_reset()) {
         m->cls = adapter_detect();
     } else {
@@ -437,4 +498,43 @@ int32_t module_plate_dc(uint8_t subtype, uint16_t code, int32_t ntc_dc)
     int16_t tc_dc = (int16_t)(int32_t)(((float)((int32_t)code - line->off) * line->k + line->c) * 10.0f);
 
     return (int16_t)((PLATE_CALIB_K * (tc_dc + ntc_dc)) / 1000) + settings_get(SETTING_TIP_OFFSET_DC);
+}
+
+static enum tip_state adapter_state(uint8_t cls, uint16_t code)
+{
+    if (code >= TIP_FAULT_CODE) {
+        return TIP_FAULT;
+    }
+    return code > tip_polys[cls].max_code ? TIP_ABOVE_PEAK : TIP_OK;
+}
+
+/* adapter_tc_to_temp 0x0801BAAC in integers, rounded to the nearest 0.1 deg C, plus the NTC as the cold junction and
+ * the tip offset of the settings, as module_plate_dc adds it. */
+static int32_t adapter_dc(uint8_t cls, uint16_t code, int32_t ntc_dc)
+{
+    const struct tip_poly *poly = &tip_polys[cls];
+
+    if (adapter_state(cls, code) != TIP_OK) {
+        return TC_OPEN_DC;
+    }
+
+    int32_t dx = (int16_t)((int32_t)code - poly->off);
+    int64_t milli = (int64_t)poly->a1 * dx + (int64_t)poly->a2 * dx * dx / 1000 + poly->a0;
+    int32_t poly_dc = (int32_t)((milli >= 0 ? milli + 500 : milli - 500) / 1000);
+
+    return poly_dc + ntc_dc + settings_get(SETTING_TIP_OFFSET_DC);
+}
+
+void module_adapter_read(uint8_t cls, struct tip_reading *r)
+{
+    module_lines_mode(LINES_TIP);
+    r->pc5 = adc_read_avg5(ADC_CH_PC5);
+    module_lines_mode(LINES_NTC);
+    r->ntc_dc = module_ntc_dc(adc_read_avg5(ADC_CH_PA3));
+    r->state = adapter_state(cls, r->pc5);
+    r->dc = adapter_dc(cls, r->pc5, r->ntc_dc);
+    if (r->state == TIP_OK && r->dc < TIP_MIN_DC) {
+        r->state = TIP_SHORT;
+        r->dc = TC_OPEN_DC;
+    }
 }

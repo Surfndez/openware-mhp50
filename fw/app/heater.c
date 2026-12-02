@@ -12,7 +12,10 @@
  *   - the duty holds the power to the input's limit (heater_calc_duty_limit 0x080164BC, plate_current_from_power
  *     0x0801DAB8, heater_set_pwm_percent 0x0801C39C), again after VIN has been sampled under load (plate_vin_sampling
  *     0x0801DC80, pwr_vin_peak_track 0x08016888, pwr_update_duty_limit 0x080168F8).
- * Only a plate heats, and the limit of its power comes from the input: the DC power setting on the jack
+ * A soldering iron adapter (SA80 to SA245) heats the same way, with the tip's own resistance measurement
+ * (adapter_rmeas 0x08025400), its own power model - the power of the tip is quadratic in the duty - and a power limit
+ * of its class on top of the input's (heater_calc_duty_limit 0x080164BC, the adapter branch).
+ * The limit of a plate's power comes from the input: the DC power setting on the jack
  * (36..150 W, 90 W by default, as the stock's DC_PwrMax), the USB-PD contract on USB-C, where the stock has no
  * limit of its own because it does not heat from PD at all. The stock's
  * float arithmetic of the duty limit is in integers with the same truncations, except Vref = peak * 1.005 (see
@@ -29,6 +32,7 @@
 #include "adc.h"
 #include "board.h"
 #include "log.h"
+#include "module.h"
 #include "pd.h"
 #include "regulator.h"
 #include "settings.h"
@@ -62,6 +66,7 @@
 #define VIN_SAMPLE_MS       100u            /* a sample comes more than this long after the previous one */
 
 #define RMEAS_WAIT_MS       30u
+#define ADAPTER_V1_WAIT_MS  40u             /* the adapter's first wait: the pulse, then V1 */
 #define R_MIN_COHM          200u
 #define R_MAX_COHM          1000u
 #define V1_OFFSET_MAX       100u            /* from this code on V1 is not taken off */
@@ -84,9 +89,40 @@ static bool vin_sampling;                   /* 0x2000098E */
 static uint8_t vin_samples;
 static uint32_t vin_sample_ms;
 
+static uint8_t run_cls;                     /* the module class of the run: an adapter's, or MODULE_PLATE */
+
 static uint8_t rmeas_state;                 /* 0x20000876 */
 static uint32_t rmeas_ms;
 static uint16_t rmeas_v1;
+
+/*
+ * What differs between the adapters. The power of a tip is P = [(1 - k) d^2 + k d] V^2 / R at the duty d, 0 to 1 -
+ * the stock's model, k the share that goes linear. The resistance is
+ *   V1c = V1 * m1 - c1,  R = (V2 - V1c) * k2 - c2     in 0.01 ohm,
+ * the multipliers and constants times 10000 so that it runs in integers; V2 is read on PC5, on PB0 for the SA245,
+ * whose V1c is the constant 34 (m1 = 0 stands for it, and V1 is not read). r_min and r_max, 0.01 ohm, are the
+ * window in which the stock accepts the tip at the start (docs/mhp50.md 5); the window of the protection during the
+ * run is the wider 2.00-7.00 ohm of adapter_fault_flags, kept by the regulator.
+ */
+struct adapter_model {
+    uint8_t k_pct;                          /* k, percent */
+    uint16_t cap_w;                         /* what the class takes whatever the input gives */
+    int32_t m1, c1, k2, c2;
+    uint8_t v2_channel;
+    uint16_t r_min_cohm, r_max_cohm;        /* accepted at the start */
+};
+
+static const struct adapter_model adapter_models[] = {
+    [MODULE_SA80]  = { 50,  36, 6688, 3225100, 2822, 1075400, ADC_CH_PC5, 400, 650 },
+    [MODULE_SA115] = { 40,  30, 5490, 4831800, 1575,  880210, ADC_CH_PC5, 200, 650 },
+    [MODULE_SA210] = { 25,  60, 5490, 4831800, 1575,  880210, ADC_CH_PC5, 200, 650 },
+    [MODULE_SA245] = { 30, 140,    0, -340000, 1275,   43361, ADC_CH_PB0, 200, 650 },
+};
+
+static const struct adapter_model *model_of(uint8_t cls)
+{
+    return cls >= MODULE_SA80 && cls <= MODULE_SA245 ? &adapter_models[cls] : 0;
+}
 
 /* ---- Power input -------------------------------------------------------------------------------------------- */
 
@@ -183,9 +219,12 @@ static uint32_t power_limit_w(void)
     return set != 0 && set < w ? set : w;
 }
 
-uint32_t heater_power_limit_w(void)
+uint32_t heater_power_limit_w(uint8_t cls)
 {
-    return power_limit_w();
+    const struct adapter_model *m = model_of(cls);
+    uint32_t w = power_limit_w();
+
+    return m != 0 && m->cap_w < w ? m->cap_w : w;
 }
 
 /*
@@ -198,20 +237,59 @@ uint32_t heater_power_limit_w(void)
 uint32_t heater_power_w(void)
 {
     uint32_t vin_mv, p_full;
+    const struct adapter_model *m = model_of(run_cls);
 
     if (duty_pct == 0 || resistance == 0) {
         return 0;
     }
     vin_mv = heater_vin_mv();
     p_full = vin_mv * vin_mv / (10000u * (uint32_t)resistance);     /* mV^2 is W: V in mV, R in 0.01 ohm */
+    if (m != 0) {                           /* (1 - k) d^2 + k d, d in percent: (Q D^2 + 100 K D) / 10^6 */
+        return p_full * ((100u - m->k_pct) * duty_pct * duty_pct + 100u * m->k_pct * duty_pct) / 1000000u;
+    }
     return p_full * duty_pct / 100u;
+}
+
+/* floor(sqrt(n)) by Newton's iteration, from above. */
+static uint32_t isqrt(uint64_t n)
+{
+    uint64_t x = n, y = (n + 1u) / 2u;
+
+    while (y < x) {
+        x = y;
+        y = (x + n / x) / 2u;
+    }
+    return (uint32_t)x;
+}
+
+/*
+ * The duty of an adapter's tip that keeps it inside p_lim watts, percent, not clipped. The model
+ * P = [(1 - k) d^2 + k d] V^2 / R solved for d, with g = P / V^2 in 1/ohm:
+ *   d = 50 (sqrt(k^2 + 4 (1 - k) R g) - k) / (1 - k)    percent.
+ * In integers, k as K percent and Q = 100 - K: R g = r * P * 10^4 / Vref^2 for r in 0.01 ohm and Vref in mV, the
+ * radicand in units of 10^-8 is K^2 10^4 + 400 Q r P 10^8 / Vref^2, its root s is in units of 10^-4, and
+ * d = (s - 100 K) / (2 Q). The numerator is at most 400 * 75 * 1000 * 140 * 10^8, which fits 64 bits.
+ */
+static uint32_t adapter_duty_pct(uint32_t k, uint32_t r_cohm, uint32_t p_lim_w, uint32_t vref_mv)
+{
+    uint64_t radicand;
+    uint32_t s;
+
+    if (vref_mv == 0) {
+        return 0;
+    }
+    radicand = (uint64_t)k * k * 10000u
+             + 400ull * (100u - k) * r_cohm * p_lim_w * 100000000ull / ((uint64_t)vref_mv * vref_mv);
+    s = isqrt(radicand);
+    return s > 100u * k ? (s - 100u * k) / (2u * (100u - k)) : 0u;
 }
 
 /*
  * The duty that keeps the plate inside the power limit, with the input at vref_mv:
  *   P_full = Vref^2 / R                            the plate at full duty
  *   duty = P_lim * 100 / P_full                    percent, at most 96
- * and 20 % while no resistance is known.
+ * and 20 % while no resistance is known. An adapter's tip takes the root of its own model instead
+ * (adapter_duty_pct), under the power limit of its class.
  *
  * The stock computes this through a current instead, and with a margin: I1 = I_lim * 1.0418 + 13.4 (0.01 A), which
  * is about 4 % plus a constant above the current the limit allows - a plate set to 90 W takes some 95 W of it at
@@ -220,11 +298,14 @@ uint32_t heater_power_w(void)
  */
 static void set_duty_limit(uint32_t vref_mv)
 {
-    uint32_t p_lim = power_limit_w();
+    const struct adapter_model *m = model_of(run_cls);
+    uint32_t p_lim = heater_power_limit_w(run_cls);
     uint32_t pct = DUTY_NO_R_PCT;
 
     if (p_lim == 0) {
         pct = 0;                            /* the formula below floors at 13 %, and 0 W must mean off */
+    } else if (resistance != 0 && m != 0) {
+        pct = adapter_duty_pct(m->k_pct, resistance, p_lim, vref_mv);
     } else if (resistance != 0) {
         uint32_t v = vref_mv / 100u;        /* 0.1 V: v^2 is Vref^2 / 10000, against R in 0.01 ohm */
         uint32_t p_full = v * v / resistance;
@@ -238,8 +319,9 @@ static void set_duty_limit(uint32_t vref_mv)
     compare = (uint16_t)(pct * PWM_PERIOD / 100u);
 }
 
-void heater_begin(uint32_t vin_mv)
+void heater_begin(uint32_t vin_mv, uint8_t cls)
 {
+    run_cls = cls;
     set_duty_limit(vin_mv);
     heater_request_vin_sampling();
 }
@@ -394,22 +476,25 @@ static void wait_ms(uint32_t ms)
     }
 }
 
+/* heater_test_pulse: PB13 = 1, PB1 in its alternate function at CCR4 = 5 for about 10 us, PWM off. */
+static void test_pulse(void)
+{
+    gpio_set(GPIOB, PIN_ENABLE);
+    gpio_cfg(GPIOB, PIN_PWM, GPIO_AF_PP);
+    TIM3->CH4CVR = TEST_PULSE_COMPARE;
+    delay_us(TEST_PULSE_US);
+    pwm_off();
+}
+
 /*
- * plate_rmeas with heater_test_pulse: PB13 = 1, PB1 in its alternate function at CCR4 = 5 for about 10 us, PWM off;
- * 30 ms later V1, PB13 = 0, 30 ms later V2. The stock steps through it every 200 ms; here it is the 30 ms of each
- * wait, longer only by what board_idle() takes. From HEATER_IDLE only.
+ * plate_rmeas with heater_test_pulse: the pulse, 30 ms later V1, PB13 = 0, 30 ms later V2. The stock steps through it
+ * every 200 ms; here it is the 30 ms of each wait, longer only by what board_idle() takes. From HEATER_IDLE only.
  */
 uint16_t heater_rmeas_idle(void)
 {
     uint16_t v1;
 
-    gpio_set(GPIOB, PIN_ENABLE);
-    gpio_cfg(GPIOB, PIN_PWM, GPIO_AF_PP);
-    TIM3->CH4CVR = TEST_PULSE_COMPARE;
-    gpio_set(GPIOB, PIN_ENABLE);
-    delay_us(TEST_PULSE_US);
-    pwm_off();
-
+    test_pulse();
     wait_ms(RMEAS_WAIT_MS);
     v1 = adc_read_avg5(ADC_CH_PB0);
     gpio_clear(GPIOB, PIN_ENABLE);
@@ -417,6 +502,65 @@ uint16_t heater_rmeas_idle(void)
     resistance = resistance_of(v1, adc_read_avg5(ADC_CH_PB0));
     log_printf("heat: R in idle %u.%02u ohm (V1 %u)\n", resistance / 100u, resistance % 100u, v1);
     return resistance;
+}
+
+/*
+ * adapter_rmeas, whole, as heater_rmeas_idle() does the plate's: V1 with the lines in LINES_TIP after the pulse, V2
+ * with PB13 low and the lines in LINES_RES. The resistance of each class is a fit of V1 and V2 (adapter_models),
+ * kept inside 2.00-10.00 ohm and with V2 below 4001, anything else 0; whether the tip is accepted to start is a
+ * narrower question of its class, heater_adapter_r_accepted(). The idle, the pause
+ * after a burst and the regulator's every-30-s measurement are all this one; it is not stepped, because the lines
+ * must stay as it sets them, and the main loop's read_sensors() - the only other thing that sets them - is not
+ * reached from board_idle().
+ */
+static uint16_t adapter_resistance_of(const struct adapter_model *m, uint16_t v1, uint16_t v2)
+{
+    int64_t v1c = (int64_t)v1 * m->m1 - m->c1;
+    int64_t r = (((int64_t)v2 * 10000 - v1c) * m->k2 / 10000 - m->c2) / 10000;
+
+    return v2 < 4001u && r >= (int64_t)R_MIN_COHM && r <= (int64_t)R_MAX_COHM ? (uint16_t)r : 0u;
+}
+
+bool heater_adapter_r_accepted(uint8_t cls, uint16_t r)
+{
+    const struct adapter_model *m = model_of(cls);
+
+    return m != 0 && r >= m->r_min_cohm && r <= m->r_max_cohm;
+}
+
+uint16_t heater_rmeas_adapter(uint8_t cls)
+{
+    const struct adapter_model *m = model_of(cls);
+    uint16_t v1 = 0, v2;
+
+    if (m == 0) {
+        resistance = 0;
+        return 0;
+    }
+    /* SA245 has no V1 in its fit, so it gets no excitation either: whether the stock still pulses there is not
+     * visible in its code (docs/mhp50.md 5.1), and this is our assumption. */
+    if (m->m1 != 0) {
+        module_lines_mode(LINES_TIP);
+        test_pulse();
+        wait_ms(ADAPTER_V1_WAIT_MS);
+        v1 = adc_read_avg5(ADC_CH_PC5);
+    }
+    gpio_clear(GPIOB, PIN_ENABLE);
+    module_lines_mode(LINES_RES);
+    wait_ms(RMEAS_WAIT_MS);
+    v2 = adc_read_avg5(m->v2_channel);
+    resistance = adapter_resistance_of(m, v1, v2);
+    rmeas_state = 0;
+    phase = HEATER_IDLE;
+    log_printf("heat: R of the tip %u.%02u ohm (V1 %u, V2 %u)\n", resistance / 100u, resistance % 100u, v1, v2);
+    return resistance;
+}
+
+void heater_end_burst(void)
+{
+    gpio_clear(GPIOB, PIN_ENABLE);
+    rmeas_state = 0;
+    phase = HEATER_IDLE;
 }
 
 /* plate_rmeas_after_pulse: PB13 still high, 30 ms later V1; PB13 low, 30 ms later V2. */

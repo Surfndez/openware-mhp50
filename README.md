@@ -31,7 +31,8 @@ can always be put back: the Miniware updater sits in a part of the flash this fi
 The protections are the stock's own and they stop a run the same way: no plate (the thermocouple open, or the heater
 resistance outside 2–7 Ω), the plate tilted over 30°, the module body above 80 °C, the input below 8 V or a dip
 below 4.5 V. The plates heat with the stock's heater and regulator, from the DC jack (8 V or more) or from a USB-PD
-charger; the iron adapters are identified and measured, but they do not heat yet.
+charger. The iron adapters (SA80, SA115, SA210, SA245) heat to a constant temperature of up to 400 C with a regulator of
+their own, and stop the run if the tip's resistance leaves 2-7 Ω, its sensor opens, or its reading stops rising with the heat.
 
 ## Try the interface without a plate
 
