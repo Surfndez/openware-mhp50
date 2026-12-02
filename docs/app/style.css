@@ -114,6 +114,10 @@ main {
     color: var(--text);
 }
 
+.connect .demos a {
+    color: var(--cyan);
+}
+
 /* what a browser needs for Web Bluetooth */
 .connect .help {
     max-width: 360px;

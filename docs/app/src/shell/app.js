@@ -1,8 +1,8 @@
 /*
- * The shell: the screen before a device is linked (Connect, or the line that this browser has no Web Bluetooth, and what
- * a browser needs for it), the browser's device chooser with the filters of every registered device module, and the
- * hand-over of the chosen device to the module whose service it has. With ?demo=<state> a module that knows the state
- * shows it with a fake device.
+ * The shell: the screen before a device is linked (Connect, or the line that this browser has no Web Bluetooth, the
+ * links to the demo states, and what a browser needs for Web Bluetooth), the browser's device chooser with the filters
+ * of every registered device module, and the hand-over of the chosen device to the module whose service it has. With
+ * ?demo=<state> a module that knows the state shows it with a fake device.
  */
 
 import { devices } from '../../devices/index.js';
@@ -44,6 +44,22 @@ function help() {
     return list;
 }
 
+/* Links to the demo states of the device modules (?demo=<state>), to look at the app without a device. */
+function demoLinks() {
+    const line = document.createElement('p');
+
+    line.className = 'demos';
+    line.append('Demo without a device: ');
+    devices.flatMap((d) => Object.entries(d.demos)).forEach(([state, label], i) => {
+        const a = document.createElement('a');
+
+        a.href = `?demo=${state}`;
+        a.textContent = label;
+        line.append(...(i > 0 ? [' · ', a] : [a]));
+    });
+    return line;
+}
+
 function connectScreen() {
     const screen = document.createElement('section');
     const title = document.createElement('h1');
@@ -57,7 +73,7 @@ function connectScreen() {
     screen.append(title, note);
     if (!hasWebBluetooth) {
         status.textContent = 'This browser has no Web Bluetooth.';
-        screen.append(status, help());
+        screen.append(status, demoLinks(), help());
         root.replaceChildren(screen);
         return;
     }
@@ -88,7 +104,7 @@ function connectScreen() {
             status.textContent = e.message;
         }
     });
-    screen.append(button, status, help());
+    screen.append(button, status, demoLinks(), help());
     root.replaceChildren(screen);
 }
 

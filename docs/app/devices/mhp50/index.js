@@ -37,6 +37,9 @@ export default {
         style = null;
     },
 
+    /* the states the screen before a link offers (fake.js STATES, nolink left out) */
+    demos: { idle: 'Idle', heat: 'Heating', prog: 'Program', end: 'Done' },
+
     /* ?demo=<state> (fake.js), with &screen=graph|power for the swiped page and &page=settings for the settings. */
     demo(container, params) {
         const transport = createFakeTransport(params.get('demo'));
