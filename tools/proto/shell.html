@@ -32,7 +32,7 @@
   h1 span { color: #6f757b; font-weight: 400; }
 
   /* The drawing is laid out in pixels, because the glass must stay a whole four times the panel; a window too
-     narrow for it gets the whole plate scaled down instead of a broken layout. */
+     narrow or too low for it gets the whole plate scaled down instead of a broken layout. */
   .stage { position: relative; width: 100%; height: 1310px; overflow: hidden; }
   .device { position: absolute; left: 50%; top: 0; width: 1312px; height: 1310px;
             margin-left: -656px; transform-origin: 50% 0; }
@@ -363,11 +363,13 @@ function start() {
   requestAnimationFrame(frame);
 }
 
-// A window too narrow for the drawing gets the whole plate scaled down; at full size the glass stays pixel for pixel.
+// The whole plate fits the window, in its width and in its height below the title: a window too small for the
+// drawing gets it scaled down; at full size the glass stays pixel for pixel.
 function fit() {
   var stage = document.getElementById('stage');
   var device = document.getElementById('device');
-  var k = Math.min(1, stage.clientWidth / 1312);
+  var below = window.innerHeight - (stage.getBoundingClientRect().top + window.scrollY) - 16;
+  var k = Math.min(1, stage.clientWidth / 1312, below / 1310);
 
   device.style.transform = k < 1 ? 'scale(' + k + ')' : '';
   stage.style.height = Math.ceil(1310 * k) + 'px';
