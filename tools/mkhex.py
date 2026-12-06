@@ -11,16 +11,24 @@ section boundaries (an 8-byte record at 0x08010110, the end of the vector
 table, is followed by rows starting at 0x08010118); left as it was, the first
 probe image would have lost 1711 bytes.
 
-Several inputs are merged into one file, in the order they are given: that is
-how the loader and the application become the one hex the stock DFU disk takes
-in a single pass (make full).
+Several inputs are merged, in the order they are given: that is how the loader
+and the application become the files of the stock DFU disk (make full). With
+--dfu the merged image is cut into OUTPUT_1.hex, OUTPUT_2.hex, ... in address
+order, each touching at most DFU_PAGES pages: the bootloader erases and
+programs one file in a single call without feeding the watchdog it started
+(docs/mhp50.md 1.6), so a larger file is cut off by a reset halfway.
 
 Usage: mkhex.py OUTPUT.hex INPUT.hex [INPUT.hex ...]
+       mkhex.py --dfu OUTPUT INPUT.hex [INPUT.hex ...]
 """
 
 import sys
 
 RECORD_BYTES = 16
+PAGE_BYTES = 256
+# The bootloader's watchdog runs out after 8.9 s at the fastest LSI of the CH32F208 (45 kHz, /128, reload 3125); a
+# page takes 16 ms to erase and 2 ms to program (datasheet, typical), so 400 pages are 7.2 s.
+DFU_PAGES = 400
 
 
 def record(rtype, address, data):
@@ -49,28 +57,28 @@ def parse(path):
     return memory, entry
 
 
-def main():
-    memory, entry = {}, None
-    for path in sys.argv[2:]:
-        part, part_entry = parse(path)
-        memory.update(part)
-        if entry is None:                               # the first image's entry, the loader's when both are given
-            entry = part_entry
+def rows(memory):
+    """Return [(address, bytes)] in address order, one per run of bytes inside one 16-byte-aligned row."""
     out = []
-    upper = None
     address = min(memory)
     end = max(memory) + 1
     while address < end:
         if address not in memory:
             address += 1
             continue
-        # One record covers a run of bytes that stays inside one 16-byte-aligned row.
         row_end = min((address // RECORD_BYTES + 1) * RECORD_BYTES, end)
         run = []
         while address < row_end and address in memory:
             run.append(memory[address])
             address += 1
-        start = address - len(run)
+        out.append((address - len(run), run))
+    return out
+
+
+def write(path, part, entry):
+    out = []
+    upper = None
+    for start, run in part:
         if start >> 16 != upper:
             upper = start >> 16
             out.append(record(0x04, 0, upper.to_bytes(2, "big")))
@@ -78,8 +86,37 @@ def main():
     if entry is not None:
         out.append(record(0x05, 0, entry.to_bytes(4, "big")))
     out.append(record(0x01, 0, b""))
-    with open(sys.argv[1], "w", newline="") as f:
+    with open(path, "w", newline="") as f:
         f.writelines(out)
+
+
+def main():
+    args = sys.argv[1:]
+    dfu = args[0] == "--dfu"
+    if dfu:
+        args = args[1:]
+    memory, entry = {}, None
+    for path in args[1:]:
+        part, part_entry = parse(path)
+        memory.update(part)
+        if entry is None:                               # the first image's entry, the loader's when both are given
+            entry = part_entry
+    if not dfu:
+        write(args[0], rows(memory), entry)
+        return
+    # A row never crosses a page, as 16 divides 256: a part ends before the row that would open its page DFU_PAGES + 1.
+    parts, pages, last = [[]], 0, None
+    for start, run in rows(memory):
+        page = start // PAGE_BYTES
+        if page != last:
+            if pages == DFU_PAGES:
+                parts.append([])
+                pages = 0
+            pages += 1
+            last = page
+        parts[-1].append((start, run))
+    for number, part in enumerate(parts, 1):
+        write(f"{args[0]}_{number}.hex", part, entry if number == 1 else None)
 
 
 if __name__ == "__main__":

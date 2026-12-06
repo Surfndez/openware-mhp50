@@ -148,8 +148,8 @@
 - `re/platform/`, `re/heating/`, `re/boot/` — скрипты разбора (платформа приложения; нагрев; загрузчик по дампу) и
   таблицы имён функций для Ghidra;
   их выходы (`out*/`), образы (`bin/`), проекты Ghidra (`ghidra/`) и справочники (`ref/`, `web/`) в git не входят
-- `Makefile` — `make help`; сборка `make loader`, `make app` (`BTLOG=1` — с логом по Bluetooth), оба одним файлом
-  для стокового DFU-диска `make full` (его же кладёт `make install`), тест сообщений PD
+- `Makefile` — `make help`; сборка `make loader`, `make app` (`BTLOG=1` — с логом по Bluetooth), оба для стокового
+  DFU-диска файлами не больше 400 страниц `make full` (`build/mhp50_full_N.hex`; их по очереди кладёт `make install`), тест сообщений PD
   `make pdtest`, эмулятор `make emulator`, приложение телефона на этом компьютере `make web`; на плитке через стенд
   `make install` (один раз, с A), `make flash`, `make flash-loader`, `make info`, `make log`, `make log-follow`, `make btlog`, `make fault`,
   `make press BUTTON=a|b [LONG=1]`, `make dump`, `make stock`

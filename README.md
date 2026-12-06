@@ -161,21 +161,27 @@ Profiles travel over USB without the DFU disk: `tools/mhp50.py put profiles/lead
 
 ## Install
 
-Download `mhp50_full.hex` from the [releases](https://github.com/openware-project/openware-mhp50/releases): it is the loader
-and the application in one file, and it goes onto a plate that still has the stock firmware.
+Download the `mhp50_full_N.hex` files from the [releases](https://github.com/openware-project/openware-mhp50/releases):
+together they are the loader and the application, and they go onto a plate that still has the stock firmware. There
+are several of them, like Miniware's own Part1 and Part2, because the stock bootloader has to write each file before
+its watchdog runs out.
 
 1. Unplug the plate. Holding button **A**, plug its USB-C into a computer: a disk `MHP50_DFU` appears.
-2. Copy `mhp50_full.hex` onto it. The disk comes back with the file renamed `mhp50_full.rdy`.
-3. Unplug the plate and plug it in again, without holding anything.
+2. Copy `mhp50_full_1.hex` onto it. The disk comes back with the file renamed `mhp50_full_1.rdy`.
+3. Copy `mhp50_full_2.hex` the same way and wait for `mhp50_full_2.rdy`; so on for every file, in the order of their
+   numbers.
+4. Unplug the plate and plug it in again, without holding anything.
 
-If the file comes back as `.err` instead, copy it once more and leave the `.err` file where it is.
+If a file comes back as `.err` instead, copy it once more and leave the `.err` file where it is. If the disk holds a
+`.hex` file that never became `.rdy`, delete it first: the bootloader writes the first `.hex` it finds there.
 
 Copying:
 
 - macOS: drag the file onto the disk in the Finder. On the TS1C a copy made with `cp` in the Terminal did not go
   through; on this plate that is not tested.
-- Linux: `sudo mount -t msdos /dev/sdX /mnt && sudo cp mhp50_full.hex /mnt/ && sync && sudo umount /mnt`, with the
-  disk's device for `sdX`. From a checkout, `make install` builds the same file and does this with `tools/dfu.sh`.
+- Linux: `sudo mount -t msdos /dev/sdX /mnt && sudo cp mhp50_full_1.hex /mnt/ && sync && sudo umount /mnt`, with the
+  disk's device for `sdX`; wait for the disk to come back, then the same with `mhp50_full_2.hex`, and so on. From a
+  checkout, `make install` builds the same files and does this with `tools/dfu.sh`.
 - Windows: not tested.
 
 ## Update
@@ -222,7 +228,7 @@ themselves.
 and root; elsewhere copy the hex onto the `MHP50_DFU` disk by hand.
 
 ```
-make install    # once, plate plugged in with A held: copy the loader and the application in one hex onto the MHP50_DFU disk; then replug without buttons
+make install    # once, plate plugged in with A held: copy the loader and the application onto the MHP50_DFU disk, file by file; then replug without buttons
 make flash      # build the app and flash it over USB through the loader
 make flash-loader   # build the loader and write it over USB through the running app
 make info       # loader or app, build id

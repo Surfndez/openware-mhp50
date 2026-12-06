@@ -87,12 +87,12 @@ help:
 	@echo "make screens    draw the screens with the firmware's own drawing code into $(BUILD)/screens/*.png"
 	@echo "make emulator   build docs/emulator/index.html: the firmware in WebAssembly inside a drawing of the plate, one file for a browser"
 	@echo "make web        serve the phone app (docs/app/) on http://localhost:8000"
-	@echo "make full       build $(BUILD)/mhp50_full.hex: the loader and the application in one hex for the stock DFU disk"
+	@echo "make full       build $(BUILD)/mhp50_full_1.hex, _2.hex, ...: the loader and the application for the stock DFU disk, in files of at most 400 pages"
 	@echo "make pdtest     build and run the host test of the USB PD message layer (fw/app/pd_msg.c)"
 	@echo "make miniware   download the stock Miniware firmware into vendor/miniware/ (make stock fetches the V3.02 zip itself)"
 	@echo "make clean      remove build output"
 	@echo "BENCH_HOST=user@host runs the targets below on that host over ssh; empty (default): on this computer. Put it in local.mk"
-	@echo "make install    copy the loader and the application in one hex onto the DFU disk of the plate (plugged in with A held; Linux, root); once"
+	@echo "make install    copy the files of make full one by one onto the DFU disk of the plate (plugged in with A held; Linux, root); once"
 	@echo "make stock      put the stock APP V3.02 and UI V2.01 back through the same DFU disk"
 	@echo "make flash      build the app and flash it over USB through the loader"
 	@echo "make flash-loader  build the loader and write it over USB through the running app (0x08010000-0x08011FFF)"
@@ -110,13 +110,15 @@ loader: $(LOADER_HEX)
 app: $(APP_HEX)
 	@$(SIZE) $(APP_DIR)/mhp50_app.elf
 
-# The loader and the application in one file: the stock DFU disk writes only the pages a hex carries, and both
-# images are inside the window it accepts (0x08010000-0x08071FFF, docs/mhp50.md 1.7), so one copy onto MHP50_DFU
-# puts the whole firmware on a plate that still has the stock one.
-full: $(BUILD)/mhp50_full.hex
+# The loader and the application for the stock DFU disk: it writes only the pages a hex carries, and both images are
+# inside the window it accepts (0x08010000-0x08071FFF, docs/mhp50.md 1.7), so copying the files onto MHP50_DFU one
+# after another puts the whole firmware on a plate that still has the stock one. They are several because the disk
+# writes one file without feeding its watchdog: tools/mkhex.py --dfu cuts the image into files of at most 400 pages.
+full: $(BUILD)/mhp50_full_1.hex
 
-$(BUILD)/mhp50_full.hex: $(LOADER_DIR)/objcopy.hex $(APP_DIR)/objcopy.hex tools/mkhex.py
-	python3 tools/mkhex.py $@ $(LOADER_DIR)/objcopy.hex $(APP_DIR)/objcopy.hex
+$(BUILD)/mhp50_full_1.hex: $(LOADER_DIR)/objcopy.hex $(APP_DIR)/objcopy.hex tools/mkhex.py
+	rm -f $(BUILD)/mhp50_full*.hex
+	python3 tools/mkhex.py --dfu $(BUILD)/mhp50_full $(LOADER_DIR)/objcopy.hex $(APP_DIR)/objcopy.hex
 
 # The screen fonts: generated C, committed, so the build needs no font tools.
 fonts:
@@ -223,8 +225,8 @@ miniware: $(MINIWARE_ZIPS)
 STOCK_ZIP := vendor/miniware/MHP50APPV302.zip
 STOCK_HEX := MHP50APPV302_Part1.hex MHP50APPV302_Part2.hex MHP50UIV201.hex
 
-install: $(BUILD)/mhp50_full.hex
-	$(call on_bench,tools/dfu.sh $(BUILD)/mhp50_full.hex,sh tools/dfu.sh $(BUILD)/mhp50_full.hex)
+install: $(BUILD)/mhp50_full_1.hex
+	for f in $(BUILD)/mhp50_full_*.hex; do $(call on_bench,tools/dfu.sh $$f,sh tools/dfu.sh $$f) || exit 1; done
 
 stock: $(STOCK_ZIP)
 	rm -rf build/stock && mkdir -p build/stock
